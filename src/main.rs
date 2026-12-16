@@ -1,0 +1,206 @@
+use clap::Parser;
+use darter::{paths::parse_size, report, shell, Mode, Options};
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Fast parallel file copy. Copies SOURCE folder contents into DEST.
+#[derive(Parser)]
+#[command(name = "darter", version)]
+struct Cli {
+    /// Source folder (or a single file)
+    #[arg(required_unless_present_any = ["paste", "install_menu", "uninstall_menu"])]
+    source: Option<PathBuf>,
+    /// Destination folder
+    #[arg(required_unless_present_any = ["paste", "install_menu", "uninstall_menu"])]
+    dest: Option<PathBuf>,
+    /// Paste the files copied in Explorer (Ctrl+C) into this folder
+    #[arg(long, value_name = "FOLDER", conflicts_with_all = ["source", "check"])]
+    paste: Option<PathBuf>,
+    /// Add "Paste with Darter" to the Explorer right-click menu (current user)
+    #[arg(long, conflicts_with_all = ["source", "dest", "paste", "uninstall_menu"])]
+    install_menu: bool,
+    /// Menu language for --install-menu: tr or en (default: the Windows language)
+    #[arg(long, value_name = "LANG", requires = "install_menu", value_parser = parse_lang)]
+    menu_lang: Option<shell::MenuLang>,
+    /// Remove the right-click menu entries
+    #[arg(long, exclusive = true)]
+    uninstall_menu: bool,
+    /// Number of copy workers (default: picked from disk type)
+    #[arg(short = 'j', long = "threads")]
+    threads: Option<usize>,
+    /// Skip files whose size and modified time already match
+    #[arg(short, long)]
+    update: bool,
+    /// After copying, compare every copied file with xxh3
+    #[arg(long)]
+    verify: bool,
+    /// Show what would be copied, write nothing
+    #[arg(short = 'n', long)]
+    dry_run: bool,
+    /// Only compare SOURCE and DEST with xxh3, write nothing
+    #[arg(long, conflicts_with_all = ["dry_run", "verify", "update"])]
+    check: bool,
+    /// Print the summary as JSON (for scripts)
+    #[arg(long)]
+    json: bool,
+    /// No progress line
+    #[arg(short, long)]
+    quiet: bool,
+    /// Extra tries per failed file
+    #[arg(long, default_value_t = 2)]
+    retries: u32,
+    /// Seconds to wait between tries
+    #[arg(long, default_value_t = 1.0)]
+    wait: f64,
+    /// Files up to this size use the one-read-one-write path
+    /// (0 = off; on Windows the system copy engine was much faster here)
+    #[cfg_attr(windows, arg(long, default_value = "0", value_parser = parse_size))]
+    #[cfg_attr(not(windows), arg(long, default_value = "1M", value_parser = parse_size))]
+    small_limit: u64,
+    /// Files from this size use the unbuffered path
+    #[arg(long, default_value = "256M", value_parser = parse_size)]
+    large_limit: u64,
+}
+
+fn parse_lang(s: &str) -> Result<shell::MenuLang, String> {
+    shell::MenuLang::parse(s).ok_or_else(|| format!("unknown language '{s}' (use tr or en)"))
+}
+
+fn main() {
+    let cli = Cli::parse();
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let stop = stop.clone();
+        let _ = ctrlc::set_handler(move || {
+            if stop.swap(true, Ordering::SeqCst) {
+                std::process::exit(130);
+            }
+            eprintln!("\nStopping... (press Ctrl+C again to quit now)");
+        });
+    }
+
+    if cli.install_menu {
+        let lang = cli.menu_lang.unwrap_or_else(shell::MenuLang::from_system);
+        match shell::install_menu(lang) {
+            Ok(exe) => {
+                println!("Added \"{}\" to the right-click menu.", shell::menu_labels(lang)[0]);
+                println!("It runs {}; if you move this file, run --install-menu again.", exe.display());
+                println!("On Windows 11 it is under \"Show more options\".");
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("darter: {e}");
+                std::process::exit(2);
+            }
+        }
+    }
+    if cli.uninstall_menu {
+        match shell::uninstall_menu() {
+            Ok(()) => {
+                println!("Removed the right-click menu entries.");
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("darter: {e}");
+                std::process::exit(2);
+            }
+        }
+    }
+
+    if let Some(dest) = cli.paste.clone() {
+        let dest = shell::fix_explorer_dir(&dest);
+        let code = paste(&cli, &dest, &stop);
+        if std::io::stdin().is_terminal() {
+            eprintln!("\nPress Enter to close.");
+            let mut line = String::new();
+            let _ = std::io::stdin().read_line(&mut line);
+        }
+        std::process::exit(code);
+    }
+
+    let opts = make_opts(&cli, cli.source.clone().unwrap(), cli.dest.clone().unwrap());
+    std::process::exit(run_one(&cli, opts, &stop));
+}
+
+fn make_opts(cli: &Cli, src: PathBuf, dst: PathBuf) -> Options {
+    let mut opts = Options::new(src, dst);
+    opts.mode = if cli.check {
+        Mode::Check
+    } else if cli.dry_run {
+        Mode::DryRun
+    } else {
+        Mode::Copy
+    };
+    opts.threads = cli.threads;
+    opts.update = cli.update;
+    opts.verify = cli.verify;
+    opts.retries = cli.retries;
+    opts.wait = Duration::from_secs_f64(cli.wait.max(0.0));
+    opts.small_limit = cli.small_limit;
+    opts.large_limit = cli.large_limit.max(cli.small_limit + 1);
+    opts.progress = !cli.quiet && std::io::stderr().is_terminal();
+    opts.list = !cli.json;
+    opts
+}
+
+/// One copy job; returns the exit code (0 ok, 1 errors, 2 fatal, 130 cancelled).
+fn run_one(cli: &Cli, opts: Options, stop: &Arc<AtomicBool>) -> i32 {
+    match darter::run(opts, stop.clone()) {
+        Ok(summary) => {
+            if cli.json {
+                println!("{}", report::to_json(&summary));
+            } else {
+                report::print_text(&summary);
+            }
+            if summary.cancelled {
+                130
+            } else if !summary.errors.is_empty() {
+                1
+            } else {
+                0
+            }
+        }
+        Err(e) => {
+            if cli.json {
+                println!("{}", serde_json::json!({ "fatal": format!("{e:#}") }));
+            } else {
+                eprintln!("darter: {e:#}");
+            }
+            2
+        }
+    }
+}
+
+/// Copy every file and folder on the clipboard into `dest`.
+fn paste(cli: &Cli, dest: &Path, stop: &Arc<AtomicBool>) -> i32 {
+    let items = match shell::clipboard_paths() {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("darter: {e}");
+            return 2;
+        }
+    };
+    let plan = shell::paste_plan(&items, dest);
+    let mut worst = 0;
+    for e in &plan.skipped {
+        eprintln!("darter: {} {}", e.message, e.path.display());
+        worst = 1;
+    }
+    for (src, dst) in plan.jobs {
+        if stop.load(Ordering::Relaxed) {
+            return 130;
+        }
+        if !cli.json {
+            println!("\n{}  ->  {}", src.display(), dest.display());
+        }
+        let code = run_one(cli, make_opts(cli, src, dst), stop);
+        if code == 130 {
+            return 130;
+        }
+        worst = worst.max(code);
+    }
+    worst
+}
