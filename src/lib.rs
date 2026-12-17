@@ -12,4 +12,7 @@ pub mod shell;
 pub mod verify;
 pub mod walk;
 
-pub use engine::{run, Conflict, ConflictAsk, ConflictHook, LargeEngine, Mode, Options, Summary};
+pub use engine::{
+    run, Conflict, ConflictAsk, ConflictHook, ErrorAsk, ErrorHook, LargeEngine, Mode, OnError, Options,
+    Summary,
+};

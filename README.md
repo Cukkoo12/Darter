@@ -25,7 +25,7 @@ Darter copies a folder tree to a destination, built to be fast on folders with t
 - Installer with no admin rights needed; menu in English or Turkish
 
 ### Install
-1. Download `Darter-Setup-0.6.2.exe` from [Releases](../../releases) and run it.
+1. Download `Darter-Setup-0.6.3.exe` from [Releases](../../releases) and run it.
 2. Pick what you want: PATH entry, right-click menu, Start menu shortcut.
 3. Open a new terminal and run `darter --help`.
 
@@ -57,13 +57,13 @@ darter D:\src D:\dst --dry-run
 | `--small-limit` / `--large-limit` | Size thresholds for the copy paths (defaults: 0 on Windows, 256M) |
 | `--large-engine auto\|darter\|system` | Engine for large files (default `auto`: Darter's own where it can, else Windows') |
 | `--large-block SIZE` | Block size for Darter's large-file engine, like `16M` (default: picked from the disks) |
-| `--large-parallel` | Copy several large files at the same time (default: one at a time; small files always go in parallel) |
+| `--large-parallel auto\|on\|off` | Several large files at the same time: auto = yes on SSDs, no on HDDs (small files always go in parallel) |
 | `--large-read auto\|cached\|direct` | How large files are read (default `auto`: through the Windows cache when both sides are on one disk, past it otherwise) |
 
 Exit codes: `0` success, `1` some files failed (listed at the end), `2` could not start, `130` Ctrl+C. A failed file never stops the copy.
 
 ### Right-click menu
-Copy files or folders in Explorer with Ctrl+C, right-click empty space in the target folder (or a folder) and pick **Paste with Darter**. A copy window opens; it closes by itself when done and lists any errors.
+Copy files or folders in Explorer with Ctrl+C, right-click empty space in the target folder (or a folder) and pick **Paste with Darter**. A copy window opens; it closes by itself when done. When a file or folder cannot be copied, it asks: try again, skip it, or cancel (0.6.3). If it needs administrator permission, you can continue as administrator: Darter opens again with permission and copies what is left, skipping what is already there.
 
 On Windows 11 the entry is under **Show more options**. **Hold Shift while you right-click** to open the full menu directly.
 
@@ -100,7 +100,7 @@ Large files, same disk and to a second disk, in one command (about 19 GB on the 
 ### How it works
 - **Scanner:** creates destination folders ahead of time and feeds files into a bounded queue, so copying starts before the scan ends.
 - **Workers:** small and mid files use `CopyFileExW`. Files ≥ 256 MB go to a temp name and are renamed when done (Ctrl+C removes the partial file).
-- **Large-file engine (0.6.0):** reader threads fill big aligned blocks ahead of one writer; the target is written unbuffered (when Darter says done, the data is on the disk) and its space is reserved up front. The source is read unbuffered too, except when both sides are on one disk (0.6.1): then it is read through the Windows cache, like Explorer does, so a file that is still in RAM costs the disk no reads. The block size follows the disks: 8 MB with reads and writes overlapping on SSD/NVMe, 64 MB when both sides are on one hard disk (far fewer head jumps). Large files go one at a time (0.6.2): one stream already fills an NVMe disk, and on a slow target (QLC, full write cache) parallel streams only slow each other down; small files keep going in parallel next to it. Network shares, ReFS/Dev Drive (block cloning), compressed or encrypted files, and anything the engine cannot open fall back to unbuffered `CopyFileExW`.
+- **Large-file engine (0.6.0):** reader threads fill big aligned blocks ahead of one writer; the target is written unbuffered (when Darter says done, the data is on the disk) and its space is reserved up front. The source is read unbuffered too, except when both sides are on one disk (0.6.1): then it is read through the Windows cache, like Explorer does, so a file that is still in RAM costs the disk no reads. The block size follows the disks: 8 MB with reads and writes overlapping on SSD/NVMe, 64 MB when both sides are on one hard disk (far fewer head jumps). On SSDs several large files go at once (in tests a little faster and steadier than one at a time); on hard disks they go one at a time. Small files always go in parallel. Network shares, ReFS/Dev Drive (block cloning), compressed or encrypted files, and anything the engine cannot open fall back to unbuffered `CopyFileExW`.
 - **Disk detection:** fewer workers when the source or destination is an HDD.
 - Long paths (over 260 characters) are supported.
 
@@ -119,7 +119,7 @@ cargo test
 ```
 Cross-compile from Linux: `rustup target add x86_64-pc-windows-gnu`, install mingw-w64, then `cargo build --release --target x86_64-pc-windows-gnu`.
 
-Installer (needs NSIS): `./installer/build-installer.sh`, or on Windows `makensis -DVERSION=0.6.2 installer\darter.nsi`.
+Installer (needs NSIS): `./installer/build-installer.sh`, or on Windows `makensis -DVERSION=0.6.3 installer\darter.nsi`.
 
 ### License
 [MIT](LICENSE)
@@ -140,7 +140,7 @@ Darter bir klasör ağacını hedefe kopyalar; binlerce küçük dosyalı klasö
 - Yönetici izni istemeyen kurulum; menü Türkçe veya İngilizce
 
 ### Kurulum
-1. [Releases](../../releases) sayfasından `Darter-Setup-0.6.2.exe`'yi indirip çalıştırın.
+1. [Releases](../../releases) sayfasından `Darter-Setup-0.6.3.exe`'yi indirip çalıştırın.
 2. İstediklerinizi seçin: PATH, sağ tık menüsü, Başlat menüsü kısayolu.
 3. Yeni bir terminal açıp `darter --help` yazın.
 
@@ -155,7 +155,7 @@ Seçeneklerin tam listesi için yukarıdaki İngilizce tabloya bakın veya `dart
 Çıkış kodları: `0` başarılı, `1` bazı dosyalarda hata (liste sonda), `2` başlatılamadı, `130` Ctrl+C. Hatalı bir dosya kopyayı durdurmaz.
 
 ### Sağ tık menüsü
-Explorer'da dosya ya da klasörleri Ctrl+C ile kopyalayın, hedef klasörde boş bir yere (ya da bir klasörün üstüne) sağ tıklayıp **Darter ile yapıştır**'ı seçin. Kopyalama penceresi açılır; bitince kendiliğinden kapanır, hata varsa listeler.
+Explorer'da dosya ya da klasörleri Ctrl+C ile kopyalayın, hedef klasörde boş bir yere (ya da bir klasörün üstüne) sağ tıklayıp **Darter ile yapıştır**'ı seçin. Kopyalama penceresi açılır; bitince kendiliğinden kapanır. Bir dosya ya da klasör kopyalanamazsa sorar: tekrar dene, atla ya da iptal (0.6.3). Yönetici izni gerekiyorsa yönetici olarak devam edebilirsiniz: Darter izinle yeniden açılır ve kalanları kopyalar, zaten kopyalanmış olanları atlar.
 
 Windows 11'de giriş **Daha fazla seçenek göster** altındadır. **Shift'e basılı tutup sağ tıklarsanız** tam menü doğrudan açılır.
 
@@ -169,7 +169,7 @@ Set: 100.000 dosya × 4 KB (409,6 MB). Makine: i5-12450H, NVMe SSD, Windows 11, 
 - Büyük dosya testi, aynı diskte ve ikinci diske, tek komutla: `.\scripts\large-bench.ps1 -Disk1 C: -Disk2 D:`
 
 ### Büyük dosyalar (0.6.0+)
-256 MB ve üstü dosyalar Darter'ın kendi motoruyla kopyalanır: okuyan iş parçacıkları büyük, hizalı blokları önden okur, tek yazıcı sırayla yazar; hedef önbelleksiz yazılır (Darter bitti dediğinde veri diskte olur) ve yeri baştan ayrılır. Kaynak da önbelleksiz okunur; iki taraf aynı diskteyse (0.6.1) Gezgin gibi Windows önbelleğinden okunur, böylece hâlâ RAM'de olan bir dosya için diskten okuma yapılmaz. Blok boyu diske göre seçilir: SSD/NVMe'de 8 MB ve okuma-yazma üst üste; iki taraf aynı sabit diskteyse 64 MB. Büyük dosyalar bir seferde tek tek kopyalanır (0.6.2): tek akış bir NVMe diski zaten doldurur, yavaş hedefte (QLC, dolmuş yazma önbelleği) paralel akışlar birbirini yavaşlatır; küçük dosyalar yanında paralel devam eder. Ağ paylaşımı, ReFS/Dev Drive, sıkıştırılmış ya da şifreli dosyalar Windows'un motoruna bırakılır. Seçmek için: `--large-engine auto|darter|system`, `--large-block 16M`, `--large-read auto|cached|direct`, `--large-parallel`.
+256 MB ve üstü dosyalar Darter'ın kendi motoruyla kopyalanır: okuyan iş parçacıkları büyük, hizalı blokları önden okur, tek yazıcı sırayla yazar; hedef önbelleksiz yazılır (Darter bitti dediğinde veri diskte olur) ve yeri baştan ayrılır. Kaynak da önbelleksiz okunur; iki taraf aynı diskteyse (0.6.1) Gezgin gibi Windows önbelleğinden okunur, böylece hâlâ RAM'de olan bir dosya için diskten okuma yapılmaz. Blok boyu diske göre seçilir: SSD/NVMe'de 8 MB ve okuma-yazma üst üste; iki taraf aynı sabit diskteyse 64 MB. SSD'de birden fazla büyük dosya aynı anda kopyalanır (testlerde tek tek kopyalamaktan biraz hızlı ve daha istikrarlı çıktı), sabit diskte tek tek; küçük dosyalar her zaman paralel gider. Ağ paylaşımı, ReFS/Dev Drive, sıkıştırılmış ya da şifreli dosyalar Windows'un motoruna bırakılır. Seçmek için: `--large-engine auto|darter|system`, `--large-block 16M`, `--large-read auto|cached|direct`, `--large-parallel auto|on|off`.
 
 ### Sınırlar
 - ACL ve sahip bilgisi taşınmaz; sembolik bağlantılar izlenmez, sadece sayılır. Ek veri akışları (ör. "internetten indirildi" işareti) orta ve büyük dosyalarda korunur.

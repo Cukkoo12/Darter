@@ -1,7 +1,7 @@
 //! Scanner: walks the source tree, creates destination folders first,
 //! and queues files while it is still listing.
 
-use crate::engine::{Job, Mode, Shared};
+use crate::engine::{Job, Mode, OnError, Shared};
 use crossbeam_channel::Sender;
 use std::fs;
 use std::io;
@@ -15,18 +15,23 @@ pub fn scan(sh: &Shared, tx: Sender<Job>) {
         if sh.stopped() {
             return;
         }
-        let rd = match fs::read_dir(&sdir) {
-            Ok(rd) => rd,
-            Err(e) => {
-                sh.error(&sdir, format!("cannot read folder: {e}"));
-                continue;
+        let rd = loop {
+            match fs::read_dir(&sdir) {
+                Ok(rd) => break Some(rd),
+                Err(e) => match sh.fail(&sdir, &e, format!("cannot read folder: {e}"), true) {
+                    OnError::Retry => continue,
+                    OnError::Skip | OnError::Cancel => break None,
+                },
             }
+        };
+        let Some(rd) = rd else {
+            continue;
         };
         for ent in rd {
             let ent = match ent {
                 Ok(e) => e,
                 Err(e) => {
-                    sh.error(&sdir, format!("cannot read folder entry: {e}"));
+                    sh.fail(&sdir, &e, format!("cannot read folder entry: {e}"), false);
                     continue;
                 }
             };
@@ -34,7 +39,7 @@ pub fn scan(sh: &Shared, tx: Sender<Job>) {
             let ft = match ent.file_type() {
                 Ok(t) => t,
                 Err(e) => {
-                    sh.error(&src, format!("cannot read file type: {e}"));
+                    sh.fail(&src, &e, format!("cannot read file type: {e}"), false);
                     continue;
                 }
             };
@@ -47,16 +52,22 @@ pub fn scan(sh: &Shared, tx: Sender<Job>) {
             if ft.is_dir() {
                 let mut child_fresh = false;
                 if mode == Mode::Copy {
-                    match make_dir(&dst) {
-                        Ok(true) => {
+                    let made = loop {
+                        match make_dir(&dst) {
+                            Ok(fresh) => break Some(fresh),
+                            Err(e) => match sh.fail(&dst, &e, format!("cannot create folder: {e}"), true) {
+                                OnError::Retry => continue,
+                                OnError::Skip | OnError::Cancel => break None,
+                            },
+                        }
+                    };
+                    match made {
+                        Some(true) => {
                             sh.stats.dirs.fetch_add(1, Ordering::Relaxed);
                             child_fresh = true;
                         }
-                        Ok(false) => {}
-                        Err(e) => {
-                            sh.error(&dst, format!("cannot create folder: {e}"));
-                            continue;
-                        }
+                        Some(false) => {}
+                        None => continue,
                     }
                 }
                 stack.push((src, dst, child_fresh));
@@ -65,7 +76,7 @@ pub fn scan(sh: &Shared, tx: Sender<Job>) {
                 let meta = match ent.metadata() {
                     Ok(m) => m,
                     Err(e) => {
-                        sh.error(&src, format!("cannot read file info: {e}"));
+                        sh.fail(&src, &e, format!("cannot read file info: {e}"), false);
                         continue;
                     }
                 };

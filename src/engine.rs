@@ -5,6 +5,7 @@ use crate::{copy, disk, verify, walk};
 use anyhow::{bail, Context, Result};
 use crossbeam_channel::bounded;
 use std::fs::{self, Metadata};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -38,8 +39,8 @@ pub struct Options {
     pub large_block: Option<u64>,
     /// Source reads for large files: None = cached on one disk, direct otherwise.
     pub large_cached_read: Option<bool>,
-    /// Copy several large files at the same time (default: one at a time).
-    pub large_parallel: bool,
+    /// Several large files at the same time: None = by disk (SSD yes, HDD no).
+    pub large_parallel: Option<bool>,
     pub progress: bool,
     /// Print each file in dry-run mode.
     pub list: bool,
@@ -49,6 +50,9 @@ pub struct Options {
     /// Asked when a file with the same name is already in the destination.
     /// When None, the file is overwritten (command-line behaviour).
     pub on_conflict: Option<ConflictHook>,
+    /// Asked when a file or folder cannot be copied (Retry / Skip / Cancel).
+    /// When None, the error is listed in the summary and the copy goes on.
+    pub on_error: Option<ErrorHook>,
 }
 
 /// Engine choice for large files.
@@ -98,6 +102,32 @@ impl std::fmt::Debug for ConflictHook {
     }
 }
 
+/// What to do with a file or folder that cannot be copied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnError {
+    /// Try the same item again.
+    Retry,
+    /// Leave it out and go on (counted as skipped, not as an error).
+    Skip,
+    /// Stop the whole copy.
+    Cancel,
+}
+
+/// Decides copy errors; may block (for example while a dialog is open).
+pub trait ErrorAsk: Send + Sync {
+    /// `can_retry` is false where trying again cannot help (Retry then means Skip).
+    fn ask(&self, path: &Path, err: &io::Error, can_retry: bool) -> OnError;
+}
+
+#[derive(Clone)]
+pub struct ErrorHook(pub Arc<dyn ErrorAsk>);
+
+impl std::fmt::Debug for ErrorHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ErrorHook")
+    }
+}
+
 impl Options {
     pub fn new(src: impl Into<PathBuf>, dst: impl Into<PathBuf>) -> Self {
         Options {
@@ -114,11 +144,12 @@ impl Options {
             large_engine: LargeEngine::Auto,
             large_block: None,
             large_cached_read: None,
-            large_parallel: false,
+            large_parallel: None,
             progress: false,
             list: false,
             stats: None,
             on_conflict: None,
+            on_error: None,
         }
     }
 }
@@ -196,6 +227,29 @@ impl Shared {
             message: message.into(),
         });
     }
+    /// A file or folder could not be copied: asks the error hook if there is
+    /// one, otherwise lists the error. Retry only comes back when `can_retry`.
+    pub fn fail(&self, path: &Path, err: &io::Error, message: impl Into<String>, can_retry: bool) -> OnError {
+        let Some(hook) = self.opts.on_error.as_ref() else {
+            self.error(path, message);
+            return OnError::Skip;
+        };
+        if self.stopped() {
+            return OnError::Cancel;
+        }
+        match hook.0.ask(path, err, can_retry) {
+            OnError::Retry if can_retry => OnError::Retry,
+            OnError::Cancel => {
+                self.stop.store(true, Ordering::Relaxed);
+                OnError::Cancel
+            }
+            _ => {
+                self.stats.skipped.fetch_add(1, Ordering::Relaxed);
+                OnError::Skip
+            }
+        }
+    }
+
     pub fn stopped(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
     }
@@ -220,6 +274,26 @@ pub struct Summary {
 }
 
 impl Summary {
+    /// A run that copied nothing because its root was skipped or cancelled.
+    fn nothing(mode: Mode, answer: OnError, start: Instant) -> Summary {
+        Summary {
+            mode,
+            files: 0,
+            bytes: 0,
+            skipped: u64::from(answer == OnError::Skip),
+            symlinks_skipped: 0,
+            dirs_created: 0,
+            errors: Vec::new(),
+            seconds: start.elapsed().as_secs_f64(),
+            workers: 0,
+            disks: (disk::DiskKind::Unknown, disk::DiskKind::Unknown),
+            verified: 0,
+            cancelled: answer == OnError::Cancel,
+            large_darter: 0,
+            large_system: 0,
+        }
+    }
+
     pub fn mb_per_s(&self) -> f64 {
         if self.seconds > 0.0 {
             self.bytes as f64 / 1e6 / self.seconds
@@ -236,12 +310,32 @@ impl Summary {
     }
 }
 
+/// The source or the destination root failed: asks the hook (None = no hook).
+fn ask_root(opts: &Options, stop: &AtomicBool, path: &Path, err: &io::Error) -> Option<OnError> {
+    let hook = opts.on_error.as_ref()?;
+    let answer = hook.0.ask(path, err, true);
+    if answer == OnError::Cancel {
+        stop.store(true, Ordering::Relaxed);
+    }
+    Some(answer)
+}
+
 pub fn run(opts: Options, stop: Arc<AtomicBool>) -> Result<Summary> {
     let start = Instant::now();
     let src = std::path::absolute(&opts.src).context("bad source path")?;
     let mut dst = std::path::absolute(&opts.dst).context("bad destination path")?;
-    let src_meta =
-        fs::metadata(&src).with_context(|| format!("cannot open source {}", src.display()))?;
+    let src_meta = loop {
+        match fs::metadata(&src) {
+            Ok(m) => break m,
+            Err(e) => match ask_root(&opts, &stop, &src, &e) {
+                Some(OnError::Retry) => continue,
+                Some(answer) => return Ok(Summary::nothing(opts.mode, answer, start)),
+                None => {
+                    return Err(e).with_context(|| format!("cannot open source {}", src.display()))
+                }
+            },
+        }
+    };
 
     // A single file: copy it to DEST (or into DEST if that is a folder).
     let single = src_meta.is_file();
@@ -270,8 +364,16 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>) -> Result<Summary> {
         };
         if let Some(root) = root {
             dst_fresh = !single && !root.exists();
-            fs::create_dir_all(&root)
-                .with_context(|| format!("cannot create destination {}", root.display()))?;
+            while let Err(e) = fs::create_dir_all(&root) {
+                match ask_root(&opts, &stop, &root, &e) {
+                    Some(OnError::Retry) => continue,
+                    Some(answer) => return Ok(Summary::nothing(mode, answer, start)),
+                    None => {
+                        return Err(e)
+                            .with_context(|| format!("cannot create destination {}", root.display()))
+                    }
+                }
+            }
         }
     } else if mode == Mode::Check && !dst.exists() {
         bail!("destination {} does not exist", dst.display());
@@ -372,8 +474,8 @@ fn large_plan(opts: &Options, src: &Path, dst: &Path, ks: disk::DiskKind, kd: di
     if let Some(b) = opts.large_block {
         plan = plan.with_block(b);
     }
-    if opts.large_parallel {
-        plan = plan.with_parallel(true);
+    if let Some(p) = opts.large_parallel {
+        plan = plan.with_parallel(p);
     }
     if let Some(c) = opts.large_cached_read {
         plan = plan.with_cached_read(c);

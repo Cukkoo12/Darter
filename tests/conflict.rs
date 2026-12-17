@@ -83,3 +83,25 @@ fn cancel_stops() {
     assert!(s.cancelled);
     assert_eq!(fs::read(dst.join("a.txt")).unwrap(), b"old");
 }
+
+#[test]
+fn update_does_not_ask_about_unchanged_files() {
+    let (_t, src, dst) = setup();
+    // Same content and time: c.txt is already there unchanged.
+    fs::copy(src.join("c.txt"), dst.join("c.txt")).unwrap();
+    let t = fs::metadata(src.join("c.txt")).unwrap().modified().unwrap();
+    fs::File::options().write(true).open(dst.join("c.txt")).unwrap().set_modified(t).unwrap();
+    // a.txt and sub/b.txt differ (an older time on the target).
+    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    for f in ["a.txt", "sub/b.txt"] {
+        fs::File::options().write(true).open(dst.join(f)).unwrap().set_modified(old).unwrap();
+    }
+    let ans = Arc::new(Answer(Conflict::Skip, AtomicUsize::new(0)));
+    let mut o = Options::new(&src, &dst);
+    o.update = true;
+    o.on_conflict = Some(ConflictHook(ans.clone()));
+    let s = darter::run(o, Arc::new(AtomicBool::new(false))).unwrap();
+    // Asked only about a.txt and sub/b.txt, which differ.
+    assert_eq!(ans.1.load(Ordering::SeqCst), 2);
+    assert_eq!(s.files, 0);
+}

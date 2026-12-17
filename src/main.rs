@@ -72,9 +72,10 @@ struct Cli {
     /// How large files are read: auto (through the cache when both sides share a disk), cached or direct
     #[arg(long, value_name = "MODE", default_value = "auto", value_parser = parse_read)]
     large_read: ReadMode,
-    /// Copy several large files at the same time (default: one at a time, small files still in parallel)
-    #[arg(long)]
-    large_parallel: bool,
+    /// Several large files at the same time: auto (yes on SSDs, no on HDDs), on or off
+    #[arg(long, value_name = "MODE", default_value = "auto", num_args = 0..=1,
+          default_missing_value = "on", value_parser = parse_toggle)]
+    large_parallel: Toggle,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -86,6 +87,18 @@ fn parse_read(s: &str) -> Result<ReadMode, String> {
         "cached" => Ok(ReadMode(Some(true))),
         "direct" => Ok(ReadMode(Some(false))),
         _ => Err(format!("unknown read mode '{s}' (use auto, cached or direct)")),
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Toggle(Option<bool>);
+
+fn parse_toggle(s: &str) -> Result<Toggle, String> {
+    match s.to_ascii_lowercase().as_str() {
+        "auto" => Ok(Toggle(None)),
+        "on" | "yes" => Ok(Toggle(Some(true))),
+        "off" | "no" => Ok(Toggle(Some(false))),
+        _ => Err(format!("unknown value '{s}' (use auto, on or off)")),
     }
 }
 
@@ -172,7 +185,7 @@ fn make_opts(cli: &Cli, src: PathBuf, dst: PathBuf) -> Options {
     opts.large_engine = cli.large_engine;
     opts.large_block = cli.large_block;
     opts.large_cached_read = cli.large_read.0;
-    opts.large_parallel = cli.large_parallel;
+    opts.large_parallel = cli.large_parallel.0;
     opts.progress = !cli.quiet && std::io::stderr().is_terminal();
     opts.list = !cli.json;
     opts

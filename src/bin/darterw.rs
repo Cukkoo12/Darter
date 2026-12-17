@@ -3,6 +3,8 @@
 //! the current file and a Cancel button instead of a console.
 //!
 //! Usage: darterw --paste FOLDER
+//!        darterw --paste FOLDER --admin ITEM...   (run again with administrator
+//!        permission: copies ITEM... and skips what is already there unchanged)
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -39,6 +41,7 @@ mod win {
         InitCommonControlsEx, ICC_PROGRESS_CLASS, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX,
     };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+    use windows_sys::Win32::UI::Shell::{IsUserAnAdmin, ShellExecuteW};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     // ---------- text ----------
@@ -134,7 +137,19 @@ mod win {
         shown: AtomicBool,
         marquee: AtomicBool,
         exit_code: AtomicI32,
+        /// Arguments to run this paste again with administrator permission
+        /// (None when already running as administrator).
+        admin_args: Option<Vec<u16>>,
+        /// The user chose to continue as administrator: start that when the copy stops.
+        elevate: AtomicBool,
+        /// The administrator copy has started; this window just closes.
+        handed_over: AtomicBool,
+        /// The path that needed administrator permission (for the summary if it is refused).
+        elevate_path: Mutex<Option<PathBuf>>,
     }
+
+    /// One question on the screen at a time.
+    static DIALOG: Mutex<()> = Mutex::new(());
 
     static APP: OnceLock<App> = OnceLock::new();
     fn app() -> &'static App {
@@ -193,9 +208,14 @@ mod win {
 
         // darterw --paste FOLDER  (a bare FOLDER works too)
         let args: Vec<_> = std::env::args_os().skip(1).collect();
+        let mut admin_items: Option<Vec<PathBuf>> = None;
         let dest = match args.as_slice() {
             [flag, d] if flag == "--paste" => PathBuf::from(d),
             [d] if d != "--paste" => PathBuf::from(d),
+            [flag, d, admin, rest @ ..] if flag == "--paste" && admin == "--admin" && !rest.is_empty() => {
+                admin_items = Some(rest.iter().map(PathBuf::from).collect());
+                PathBuf::from(d)
+            }
             _ => {
                 message_box(
                     text.t(
@@ -210,7 +230,8 @@ mod win {
         };
         let dest = shell::fix_explorer_dir(&dest);
 
-        let items = match shell::clipboard_paths() {
+        let again_as_admin = admin_items.is_some();
+        let items = match admin_items.map(Ok).unwrap_or_else(shell::clipboard_paths) {
             Ok(v) => v,
             Err(e) => {
                 let msg = if e.contains("busy") {
@@ -257,6 +278,10 @@ mod win {
             shown: AtomicBool::new(false),
             marquee: AtomicBool::new(true),
             exit_code: AtomicI32::new(0),
+            admin_args: if unsafe { IsUserAnAdmin() } != 0 { None } else { admin_command(&dest, &items) },
+            elevate: AtomicBool::new(false),
+            handed_over: AtomicBool::new(false),
+            elevate_path: Mutex::new(None),
         });
 
         if let Err(code) = create_window() {
@@ -276,6 +301,7 @@ mod win {
         // Copy in the background.
         let jobs = plan.jobs;
         let asker = Arc::new(Asker::default());
+        let err_asker = Arc::new(ErrAsker::default());
         std::thread::spawn(move || {
             let a = app();
             for (src, dst) in jobs {
@@ -287,6 +313,9 @@ mod win {
                 let mut opts = shell::paste_options(src.clone(), dst);
                 opts.stats = Some(stats);
                 opts.on_conflict = Some(darter::ConflictHook(asker.clone()));
+                opts.on_error = Some(darter::ErrorHook(err_asker.clone()));
+                // Run again as administrator: what the first run copied is skipped quietly.
+                opts.update = again_as_admin;
                 let result = darter::run(opts, a.stop.clone());
                 // Move the finished run into the totals in one step.
                 let mut cur = a.cur.lock().unwrap();
@@ -671,6 +700,21 @@ mod win {
     fn finish() {
         let a = app();
         unsafe { KillTimer(h(&H_MAIN), TIMER_ID) };
+        if a.elevate.load(Ordering::Relaxed) {
+            if start_as_admin() {
+                a.handed_over.store(true, Ordering::Relaxed);
+                a.exit_code.store(0, Ordering::Relaxed);
+                unsafe { DestroyWindow(h(&H_MAIN)) };
+                return;
+            }
+            // Permission was not given: list the item that needed it.
+            if let Some(p) = a.elevate_path.lock().unwrap().take() {
+                a.errors.lock().unwrap().push(ErrorItem {
+                    path: p,
+                    message: a.text.t("Yönetici izni verilmedi", "Administrator permission was not given").into(),
+                });
+            }
+        }
         let errors = a.errors.lock().unwrap();
         let cancelled = a.stop.load(Ordering::Relaxed);
 
@@ -768,9 +812,13 @@ mod win {
             src_meta: &std::fs::Metadata,
             dst_meta: &std::fs::Metadata,
         ) -> darter::Conflict {
+            let _one = DIALOG.lock().unwrap_or_else(|e| e.into_inner());
             let mut all = self.for_all.lock().unwrap();
             if let Some(c) = *all {
                 return c;
+            }
+            if app().stop.load(Ordering::Relaxed) {
+                return darter::Conflict::Cancel;
             }
             let (answer, same_for_rest) = conflict_dialog(dst, src_meta, dst_meta);
             if answer == darter::Conflict::Cancel {
@@ -875,6 +923,253 @@ mod win {
                 _ => darter::Conflict::Cancel,
             };
             (answer, checked != 0)
+        }
+    }
+
+    // ---------- files that cannot be copied ----------
+
+    /// What the error dialog's buttons mean.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ErrChoice {
+        Retry,
+        Skip,
+        Cancel,
+        Admin,
+    }
+
+    /// Asks with a Windows task dialog when a file or folder cannot be copied:
+    /// try again, skip it, cancel, or continue as administrator.
+    #[derive(Default)]
+    struct ErrAsker {
+        skip_rest: AtomicBool,
+    }
+
+    impl darter::ErrorAsk for ErrAsker {
+        fn ask(&self, path: &std::path::Path, err: &std::io::Error, can_retry: bool) -> darter::OnError {
+            let _one = DIALOG.lock().unwrap_or_else(|e| e.into_inner());
+            let a = app();
+            if a.stop.load(Ordering::Relaxed) {
+                return darter::OnError::Cancel;
+            }
+            if self.skip_rest.load(Ordering::Relaxed) {
+                return darter::OnError::Skip;
+            }
+            let denied = needs_admin(err);
+            let offer_admin = denied && a.admin_args.is_some();
+            let (choice, rest) = error_dialog(path, err, can_retry, denied, offer_admin);
+            match choice {
+                ErrChoice::Retry => darter::OnError::Retry,
+                ErrChoice::Skip => {
+                    if rest {
+                        self.skip_rest.store(true, Ordering::Relaxed);
+                    }
+                    darter::OnError::Skip
+                }
+                ErrChoice::Admin => {
+                    *a.elevate_path.lock().unwrap() = Some(path.to_path_buf());
+                    a.elevate.store(true, Ordering::Relaxed);
+                    on_button();
+                    darter::OnError::Cancel
+                }
+                ErrChoice::Cancel => {
+                    on_button();
+                    darter::OnError::Cancel
+                }
+            }
+        }
+    }
+
+    /// Errors that administrator permission can fix.
+    fn needs_admin(err: &std::io::Error) -> bool {
+        use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_PRIVILEGE_NOT_HELD};
+        matches!(err.raw_os_error(), Some(c) if c as u32 == ERROR_ACCESS_DENIED || c as u32 == ERROR_PRIVILEGE_NOT_HELD)
+    }
+
+    /// Windows' own message for the error, without the " (os error 5)" tail.
+    fn error_text(err: &std::io::Error) -> String {
+        let s = err.to_string();
+        match s.rfind(" (os error ") {
+            Some(i) => s[..i].trim().to_string(),
+            None => s,
+        }
+    }
+
+    const ID_RETRY: i32 = 201;
+    const ID_SKIP: i32 = 202;
+    const ID_ADMIN: i32 = 203;
+
+    /// Puts the administrator shield on the "continue as administrator" button.
+    unsafe extern "system" fn shield_callback(
+        hwnd: HWND,
+        msg: i32,
+        _wp: WPARAM,
+        _lp: LPARAM,
+        _data: isize,
+    ) -> i32 {
+        use windows_sys::Win32::UI::Controls::{TDM_SET_BUTTON_ELEVATION_REQUIRED_STATE, TDN_CREATED};
+        if msg == TDN_CREATED {
+            SendMessageW(hwnd, TDM_SET_BUTTON_ELEVATION_REQUIRED_STATE as u32, ID_ADMIN as WPARAM, 1);
+        }
+        0
+    }
+
+    fn error_dialog(
+        path: &std::path::Path,
+        err: &std::io::Error,
+        can_retry: bool,
+        denied: bool,
+        offer_admin: bool,
+    ) -> (ErrChoice, bool) {
+        use windows_sys::Win32::UI::Controls::{
+            TaskDialogIndirect, TASKDIALOGCONFIG, TASKDIALOG_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION,
+            TDF_POSITION_RELATIVE_TO_WINDOW, TDF_USE_COMMAND_LINKS, TDCBF_CANCEL_BUTTON, TD_WARNING_ICON,
+        };
+        let a = app();
+        let t = &a.text;
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        let is_dir = path.is_dir();
+        let title = wide(&format!(
+            "{} - Darter",
+            if is_dir { t.t("Klasör kopyalanamadı", "Folder could not be copied") } else { t.t("Dosya kopyalanamadı", "File could not be copied") }
+        ));
+        let main_text = wide(&if denied {
+            if t.tr {
+                format!("\"{name}\" için yönetici izni gerekiyor")
+            } else {
+                format!("You need administrator permission for \"{name}\"")
+            }
+        } else if t.tr {
+            format!("\"{name}\" kopyalanamadı")
+        } else {
+            format!("\"{name}\" could not be copied")
+        });
+        let content = wide(&format!("{}\n{}", error_text(err), path.display()));
+        let b_admin = wide(t.t(
+            "Yönetici olarak devam et\nDarter yönetici izniyle yeniden açılır ve kalan dosyaları kopyalar",
+            "Continue as administrator\nDarter opens again with administrator permission and copies the rest",
+        ));
+        let b_retry = wide(t.t("Tekrar dene", "Try again"));
+        let b_skip = wide(if is_dir {
+            t.t("Bu klasörü atla", "Skip this folder")
+        } else {
+            t.t("Bu dosyayı atla", "Skip this file")
+        });
+        let verify = wide(t.t(
+            "Bundan sonra kopyalanamayanları sormadan atla",
+            "Skip the rest that cannot be copied without asking",
+        ));
+        let mut buttons = Vec::new();
+        if offer_admin {
+            buttons.push(TASKDIALOG_BUTTON { nButtonID: ID_ADMIN, pszButtonText: b_admin.as_ptr() });
+        }
+        if can_retry {
+            buttons.push(TASKDIALOG_BUTTON { nButtonID: ID_RETRY, pszButtonText: b_retry.as_ptr() });
+        }
+        buttons.push(TASKDIALOG_BUTTON { nButtonID: ID_SKIP, pszButtonText: b_skip.as_ptr() });
+
+        unsafe {
+            let main = h(&H_MAIN);
+            if !a.shown.swap(true, Ordering::Relaxed) {
+                ShowWindow(main, SW_SHOW);
+                SetForegroundWindow(main);
+            }
+            let mut cfg: TASKDIALOGCONFIG = std::mem::zeroed();
+            cfg.cbSize = std::mem::size_of::<TASKDIALOGCONFIG>() as u32;
+            cfg.hwndParent = main;
+            cfg.dwFlags = TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+            cfg.dwCommonButtons = TDCBF_CANCEL_BUTTON;
+            cfg.pszWindowTitle = title.as_ptr();
+            cfg.Anonymous1.pszMainIcon = TD_WARNING_ICON;
+            cfg.pszMainInstruction = main_text.as_ptr();
+            cfg.pszContent = content.as_ptr();
+            cfg.cButtons = buttons.len() as u32;
+            cfg.pButtons = buttons.as_ptr();
+            cfg.nDefaultButton = buttons[0].nButtonID;
+            cfg.pszVerificationText = verify.as_ptr();
+            if offer_admin {
+                cfg.pfCallback = Some(shield_callback);
+            }
+            let mut pressed: i32 = 0;
+            let mut checked: i32 = 0;
+            let hr = TaskDialogIndirect(&cfg, &mut pressed, std::ptr::null_mut(), &mut checked);
+            if hr < 0 {
+                // The dialog could not open: leave this one out and go on.
+                return (ErrChoice::Skip, false);
+            }
+            let choice = match pressed {
+                ID_ADMIN => ErrChoice::Admin,
+                ID_RETRY => ErrChoice::Retry,
+                ID_SKIP => ErrChoice::Skip,
+                _ => ErrChoice::Cancel,
+            };
+            (choice, checked != 0)
+        }
+    }
+
+    // ---------- run again as administrator ----------
+
+    /// One argument quoted for the Windows command line (CommandLineToArgvW rules).
+    fn push_quoted(out: &mut Vec<u16>, arg: &OsStr) {
+        let (bs, quote) = (b'\\' as u16, b'"' as u16);
+        out.push(quote);
+        let mut slashes = 0usize;
+        for c in arg.encode_wide() {
+            if c == bs {
+                slashes += 1;
+                continue;
+            }
+            let n = if c == quote { slashes * 2 + 1 } else { slashes };
+            out.extend(std::iter::repeat_n(bs, n));
+            out.push(c);
+            slashes = 0;
+        }
+        out.extend(std::iter::repeat_n(bs, slashes * 2));
+        out.push(quote);
+    }
+
+    /// "--paste DEST --admin ITEM..." for the administrator run, or None when
+    /// it does not fit on a command line.
+    fn admin_command(dest: &std::path::Path, items: &[PathBuf]) -> Option<Vec<u16>> {
+        let mut out: Vec<u16> = OsStr::new("--paste ").encode_wide().collect();
+        push_quoted(&mut out, dest.as_os_str());
+        out.extend(OsStr::new(" --admin").encode_wide());
+        for it in items {
+            out.push(b' ' as u16);
+            push_quoted(&mut out, it.as_os_str());
+        }
+        if out.len() > 30_000 {
+            return None;
+        }
+        out.push(0);
+        Some(out)
+    }
+
+    /// Starts this program again with administrator permission (the UAC prompt).
+    /// false = it did not start, for example the user said no.
+    fn start_as_admin() -> bool {
+        use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+        let Some(params) = app().admin_args.as_ref() else {
+            return false;
+        };
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        let exe: Vec<u16> = exe.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let verb = wide("runas");
+        unsafe {
+            CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32);
+            let r = ShellExecuteW(
+                h(&H_MAIN),
+                verb.as_ptr(),
+                exe.as_ptr(),
+                params.as_ptr(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            );
+            r as isize > 32
         }
     }
 }

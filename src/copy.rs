@@ -4,7 +4,7 @@ use crate::closer;
 use crate::bigcopy;
 #[cfg(windows)]
 use crate::bigcopy::Engine;
-use crate::engine::{Conflict, Job, Mode, Shared};
+use crate::engine::{Conflict, Job, Mode, OnError, Shared};
 use crate::{meta, paths, verify};
 use crossbeam_channel::Receiver;
 use std::fs::{self, File, OpenOptions};
@@ -70,6 +70,10 @@ fn resolve_conflict(sh: &Shared, job: Job) -> Option<Job> {
     };
     if dm.is_dir() {
         // Copying will report the error.
+        return Some(job);
+    }
+    if sh.opts.update && unchanged(&job) {
+        // Same file is already there: copy_one skips it, no need to ask.
         return Some(job);
     }
     match hook.0.ask(&job.src, &job.dst, &job.meta, &dm) {
@@ -142,9 +146,18 @@ fn handle(sh: &Shared, job: &Job, buf: &mut Vec<u8>) {
                         continue;
                     }
                 }
-                if attempt >= sh.opts.retries || !retryable(&e) {
-                    sh.error(&job.src, e.to_string());
-                    return;
+                // With someone to ask, "access denied" goes to them at once:
+                // waiting and trying again on our own does not fix it.
+                let ask_now = sh.opts.on_error.is_some() && e.kind() == io::ErrorKind::PermissionDenied;
+                if attempt >= sh.opts.retries || !retryable(&e) || ask_now {
+                    match sh.fail(&job.src, &e, e.to_string(), true) {
+                        OnError::Retry => {
+                            attempt = 0;
+                            cleared = false;
+                            continue;
+                        }
+                        OnError::Skip | OnError::Cancel => return,
+                    }
                 }
                 attempt += 1;
                 std::thread::sleep(sh.opts.wait);

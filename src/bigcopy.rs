@@ -45,10 +45,10 @@ pub struct Plan {
     pub block: usize,
     pub buffers: usize,
     pub readers: usize,
-    /// Copy only one large file at a time. HDD: parallel streams cause seeks.
-    /// SSD: one stream already fills an NVMe disk, and on a slow target
-    /// (QLC, write cache used up) parallel streams only slow each other.
-    /// Small files still go in parallel next to it.
+    /// Copy only one large file at a time. On by default for HDDs, where
+    /// parallel streams cause seeks. SSDs copy several at once: in tests
+    /// (0.6.2) that was a little faster and steadier than one at a time.
+    /// Small files always go in parallel next to it.
     pub one_at_a_time: bool,
     /// Read the source through the Windows file cache (writes stay direct).
     /// Used when source and target share a disk: a source that is still in
@@ -82,7 +82,7 @@ impl Plan {
                 block: 8 << 20,
                 buffers: 4,
                 readers: 1,
-                one_at_a_time: true,
+                one_at_a_time: false,
                 cached_read: true,
             },
             (false, false) => Plan {
@@ -90,7 +90,7 @@ impl Plan {
                 block: 8 << 20,
                 buffers: 4,
                 readers: 2,
-                one_at_a_time: true,
+                one_at_a_time: false,
                 cached_read: false,
             },
         }
@@ -103,7 +103,7 @@ impl Plan {
         self
     }
 
-    /// Lets several large files be copied at the same time.
+    /// Several large files at the same time (true) or one at a time (false).
     pub fn with_parallel(mut self, parallel: bool) -> Plan {
         self.one_at_a_time = !parallel;
         self
@@ -540,8 +540,10 @@ mod tests {
     fn plans() {
         assert_eq!(Plan::for_disks(true, true).buffers, 1);
         assert!(Plan::for_disks(true, false).one_at_a_time);
-        assert!(Plan::for_disks(false, false).one_at_a_time);
-        assert!(!Plan::for_disks(false, false).with_parallel(true).one_at_a_time);
+        assert!(!Plan::for_disks(false, false).one_at_a_time);
+        assert!(!Plan::for_disks(false, true).one_at_a_time);
+        assert!(Plan::for_disks(false, false).with_parallel(false).one_at_a_time);
+        assert!(!Plan::for_disks(true, false).with_parallel(true).one_at_a_time);
         assert!(Plan::for_disks(false, true).cached_read);
         assert_eq!(Plan::for_disks(false, true).readers, 1);
         assert!(!Plan::for_disks(false, false).cached_read);
