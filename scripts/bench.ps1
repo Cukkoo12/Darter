@@ -13,10 +13,15 @@
                 Windows' own engine (added automatically if a file >= 256 MB exists)
     fastcopy    FastCopy, if installed (or -FastCopyPath)
     teracopy    TeraCopy, if installed (or -TeraCopyPath). Close TeraCopy before you start.
+    darterDirect  darter.exe --large-read direct: large files read past the Windows
+                cache even on one disk (how 0.6.0 did it)
     darter      darter.exe (next to this script, or -Darter)
   Rounds are interleaved (all tools once, then again), the target is deleted
   before every run, and every result is checked (file count and bytes; with
   -Verify also content via darter --check). Times do not include deleting.
+  With -Flush, after each copy every copied file is flushed to the disk and
+  that time is shown too (OnDisk_s = copy + flush): a tool that leaves data
+  in RAM looks done sooner, OnDisk_s shows when the data was really on disk.
 
   TARGET is deleted again and again. The script only uses a TARGET folder
   that is new or that it made before (it has a .darter-bench file).
@@ -40,6 +45,7 @@ param(
     [switch]$Verify,
     # Seconds to wait before each run, so an SSD can empty its fast write cache.
     [int]$PauseSeconds = 0,
+    [switch]$Flush,
     [string]$Csv
 )
 $ErrorActionPreference = 'Stop'
@@ -166,6 +172,21 @@ public static class DarterShellCopy {
 '@
 }
 
+# ---------- flush (FlushFileBuffers on every copied file) ----------
+if ($Flush) {
+    Add-Type -TypeDefinition @'
+public static class DarterFlush {
+    public static void Tree(string dir) {
+        foreach (string f in System.IO.Directory.EnumerateFiles(dir, "*", System.IO.SearchOption.AllDirectories)) {
+            using (var fs = new System.IO.FileStream(f, System.IO.FileMode.Open, System.IO.FileAccess.Write, System.IO.FileShare.ReadWrite)) {
+                fs.Flush(true);
+            }
+        }
+    }
+}
+'@
+}
+
 # ---------- one run ----------
 function Clear-Run {
     if (Test-Path -LiteralPath $runDir) {
@@ -211,6 +232,11 @@ function Invoke-Tool([string]$Tool) {
             } catch { }
             return $runDir
         }
+        'darterDirect' {
+            & $Darter $Source $runDir --json -q --large-read direct | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "darter exit code $LASTEXITCODE" }
+            return $runDir
+        }
         'darterSys' {
             & $Darter $Source $runDir --json -q --large-engine system | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "darter exit code $LASTEXITCODE" }
@@ -249,13 +275,18 @@ try {
 Write-Host ("Source  : {0}  ({1:N0} files, {2:N1} MB)" -f $Source, $srcFiles, ($srcBytes / 1e6))
 Write-Host "Target  : $Target"
 Write-Host ("Cache   : {0}" -f $(if ($RamMapPath) { 'cold (RAMMap -Et before each run)' } else { 'warm (no cache flush)' }))
-Write-Host "Tools   : $($active -join ', ')   Runs: $Runs   Pause: $PauseSeconds s"
+Write-Host "Tools   : $($active -join ', ')   Runs: $Runs   Pause: $PauseSeconds s   Flush: $(if ($Flush) { 'yes' } else { 'no' })"
 Write-Host ""
 
 # ---------- run ----------
 $times = @{}
+$flushes = @{}
 $status = @{}
-foreach ($t in $active) { $times[$t] = New-Object System.Collections.Generic.List[double]; $status[$t] = 'OK' }
+foreach ($t in $active) {
+    $times[$t] = New-Object System.Collections.Generic.List[double]
+    $flushes[$t] = New-Object System.Collections.Generic.List[double]
+    $status[$t] = 'OK'
+}
 
 for ($r = 1; $r -le $Runs; $r++) {
     foreach ($t in $active) {
@@ -264,9 +295,16 @@ for ($r = 1; $r -le $Runs; $r++) {
         if ($PauseSeconds -gt 0) { Start-Sleep -Seconds $PauseSeconds }
         $script:toolNote = $null
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        $fsec = 0.0
         try {
             $out = Invoke-Tool $t
             $sw.Stop()
+            if ($Flush -and (Test-Path -LiteralPath $out)) {
+                $fw = [System.Diagnostics.Stopwatch]::StartNew()
+                [DarterFlush]::Tree($out)
+                $fw.Stop()
+                $fsec = $fw.Elapsed.TotalSeconds
+            }
             $check = Test-Copy $out
         } catch {
             $sw.Stop()
@@ -274,9 +312,11 @@ for ($r = 1; $r -le $Runs; $r++) {
         }
         $sec = $sw.Elapsed.TotalSeconds
         $times[$t].Add($sec)
+        $flushes[$t].Add($fsec)
         if ($check -eq 'OK' -and $script:toolNote) { $check = "OK ($($script:toolNote))" }
         if ($check -ne 'OK') { $status[$t] = $check }
-        Write-Host ("Run {0}/{1}  {2,-11} {3,8:N2} s  {4}" -f $r, $Runs, $t, $sec, $check)
+        $fnote = if ($Flush) { " + flush {0:N2} s" -f $fsec } else { "" }
+        Write-Host ("Run {0}/{1}  {2,-12} {3,8:N2} s{4}  {5}" -f $r, $Runs, $t, $sec, $fnote, $check)
     }
 }
 Clear-Run
@@ -294,6 +334,12 @@ $rows = foreach ($t in $active) {
     $row = [ordered]@{ Tool = $t }
     for ($i = 0; $i -lt $v.Count; $i++) { $row["Run$($i + 1)"] = [Math]::Round($v[$i], 2) }
     $row['Median_s'] = [Math]::Round($med, 2)
+    if ($Flush) {
+        $fl = $flushes[$t].ToArray()
+        $sum = for ($i = 0; $i -lt $v.Count; $i++) { $v[$i] + $fl[$i] }
+        $row['Flush_s'] = [Math]::Round((Get-Median $fl), 2)
+        $row['OnDisk_s'] = [Math]::Round((Get-Median $sum), 2)
+    }
     $row['MB_per_s'] = if ($med -gt 0) { [Math]::Round($srcBytes / 1e6 / $med, 1) } else { 0 }
     $row['Files_per_s'] = if ($med -gt 0) { [Math]::Round($srcFiles / $med, 0) } else { 0 }
     $row['Check'] = $status[$t]

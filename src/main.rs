@@ -69,6 +69,21 @@ struct Cli {
     /// Block size for Darter's large-file engine, like 8M (default: picked from the disks)
     #[arg(long, value_name = "SIZE", value_parser = parse_size)]
     large_block: Option<u64>,
+    /// How large files are read: auto (through the cache when both sides share a disk), cached or direct
+    #[arg(long, value_name = "MODE", default_value = "auto", value_parser = parse_read)]
+    large_read: ReadMode,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ReadMode(Option<bool>);
+
+fn parse_read(s: &str) -> Result<ReadMode, String> {
+    match s.to_ascii_lowercase().as_str() {
+        "auto" => Ok(ReadMode(None)),
+        "cached" => Ok(ReadMode(Some(true))),
+        "direct" => Ok(ReadMode(Some(false))),
+        _ => Err(format!("unknown read mode '{s}' (use auto, cached or direct)")),
+    }
 }
 
 fn parse_engine(s: &str) -> Result<LargeEngine, String> {
@@ -153,6 +168,7 @@ fn make_opts(cli: &Cli, src: PathBuf, dst: PathBuf) -> Options {
     opts.large_limit = cli.large_limit.max(cli.small_limit + 1);
     opts.large_engine = cli.large_engine;
     opts.large_block = cli.large_block;
+    opts.large_cached_read = cli.large_read.0;
     opts.progress = !cli.quiet && std::io::stderr().is_terminal();
     opts.list = !cli.json;
     opts

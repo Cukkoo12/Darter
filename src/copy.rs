@@ -270,7 +270,7 @@ fn darter_engine(sh: &Shared, job: &Job, tmp: &Path, added: &mut u64) -> io::Res
     let len = job.meta.len();
     let readers = sh.large.readers.clamp(1, 8);
     let inputs = (0..readers)
-        .map(|_| bigcopy::open_read(&job.src))
+        .map(|_| bigcopy::open_read(&job.src, sh.large.cached_read))
         .collect::<io::Result<Vec<_>>>()?;
     let out = bigcopy::create_write(tmp, len)?;
     bigcopy::pipeline(sh, &inputs, &out, len, &sh.large, added)?;
@@ -307,7 +307,9 @@ fn large_inner(sh: &Shared, job: &Job, tmp: &Path, added: &mut u64) -> io::Resul
         sh,
         added: std::cell::Cell::new(0),
     };
-    let r = win::copy_file(&job.src, tmp, COPY_FILE_NO_BUFFERING, Some(&ctx));
+    // On one disk let Windows read through its cache, as Explorer does.
+    let flags = if sh.large.cached_read { 0 } else { COPY_FILE_NO_BUFFERING };
+    let r = win::copy_file(&job.src, tmp, flags, Some(&ctx));
     *added = ctx.added.get();
     r?;
     meta::clear_blocking_attrs(&job.dst);

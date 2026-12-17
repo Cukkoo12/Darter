@@ -1,10 +1,12 @@
 //! Darter's own engine for large files.
 //!
 //! Reader threads fill big aligned buffers ahead of one writer that writes
-//! them back in order. On Windows both files are opened unbuffered (no
-//! cache copy, no cache pollution), the target is reserved up front so it
-//! is not fragmented, and the block size follows the disks:
-//! - SSD/NVMe: 8 MB blocks, 2 readers, 4 buffers (reads and writes overlap)
+//! them back in order. On Windows the target is written unbuffered (when
+//! Darter says done, the data is on the disk), the source is read
+//! unbuffered too unless both files share a disk, the target is reserved up
+//! front so it is not fragmented, and the block size follows the disks:
+//! - SSD/NVMe: 8 MB blocks, 2 readers, 4 buffers (reads and writes overlap);
+//!   on one disk, 1 cached reader (a source still in RAM costs no disk reads)
 //! - HDD, same physical disk: 64 MB blocks, 1 buffer (few long seeks
 //!   instead of one seek per megabyte)
 //! - HDD on one side: 16 MB blocks, 1 reader, 4 buffers, one large file at a time
@@ -44,6 +46,11 @@ pub struct Plan {
     pub readers: usize,
     /// Copy only one large file at a time (HDD: parallel streams cause seeks).
     pub one_at_a_time: bool,
+    /// Read the source through the Windows file cache (writes stay direct).
+    /// Used when source and target share a disk: a source that is still in
+    /// RAM then costs no disk reads, so the disk only has to write. This is
+    /// what Explorer does too. One reader, so the cache's read-ahead works.
+    pub cached_read: bool,
 }
 
 impl Plan {
@@ -56,6 +63,7 @@ impl Plan {
                 buffers: 1,
                 readers: 1,
                 one_at_a_time: true,
+                cached_read: true,
             },
             (true, false) => Plan {
                 engine: Engine::Darter,
@@ -63,13 +71,23 @@ impl Plan {
                 buffers: 4,
                 readers: 1,
                 one_at_a_time: true,
+                cached_read: false,
             },
-            _ => Plan {
+            (false, true) => Plan {
+                engine: Engine::Darter,
+                block: 8 << 20,
+                buffers: 4,
+                readers: 1,
+                one_at_a_time: false,
+                cached_read: true,
+            },
+            (false, false) => Plan {
                 engine: Engine::Darter,
                 block: 8 << 20,
                 buffers: 4,
                 readers: 2,
                 one_at_a_time: false,
+                cached_read: false,
             },
         }
     }
@@ -78,6 +96,15 @@ impl Plan {
     pub fn with_block(mut self, bytes: u64) -> Plan {
         let mb = bytes.div_ceil(1 << 20).clamp(1, 256);
         self.block = (mb as usize) << 20;
+        self
+    }
+
+    /// Forces cached or direct source reads.
+    pub fn with_cached_read(mut self, cached: bool) -> Plan {
+        self.cached_read = cached;
+        if cached {
+            self.readers = 1;
+        }
         self
     }
 }
@@ -300,7 +327,7 @@ pub fn cancelled() -> io::Error {
 }
 
 /// Opens the source for the engine (unbuffered on Windows).
-pub fn open_read(path: &std::path::Path) -> io::Result<File> {
+pub fn open_read(path: &std::path::Path, cached: bool) -> io::Result<File> {
     let mut o = std::fs::OpenOptions::new();
     o.read(true);
     #[cfg(windows)]
@@ -309,9 +336,12 @@ pub fn open_read(path: &std::path::Path) -> io::Result<File> {
         use windows_sys::Win32::Storage::FileSystem::{
             FILE_FLAG_NO_BUFFERING, FILE_FLAG_SEQUENTIAL_SCAN, FILE_SHARE_READ,
         };
+        let direct = if cached { 0 } else { FILE_FLAG_NO_BUFFERING };
         o.share_mode(FILE_SHARE_READ)
-            .custom_flags(FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN);
+            .custom_flags(direct | FILE_FLAG_SEQUENTIAL_SCAN);
     }
+    #[cfg(not(windows))]
+    let _ = cached;
     o.open(path)
 }
 
@@ -445,9 +475,9 @@ mod tests {
         let (a, b) = (dir.path().join("a"), dir.path().join("b"));
         let want = data(len);
         std::fs::write(&a, &want).unwrap();
-        let plan = Plan { engine: Engine::Darter, block, buffers, readers, one_at_a_time: false };
+        let plan = Plan { engine: Engine::Darter, block, buffers, readers, one_at_a_time: false, cached_read: false };
         let sh = Shared::for_test(plan);
-        let inputs: Vec<File> = (0..readers).map(|_| open_read(&a).unwrap()).collect();
+        let inputs: Vec<File> = (0..readers).map(|_| open_read(&a, false).unwrap()).collect();
         let out = create_write(&b, len as u64).unwrap();
         let mut added = 0;
         pipeline(&sh, &inputs, &out, len as u64, &plan, &mut added).unwrap();
@@ -472,10 +502,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (a, b) = (dir.path().join("a"), dir.path().join("b"));
         std::fs::write(&a, data(1 << 20)).unwrap();
-        let plan = Plan { engine: Engine::Darter, block: 4096, buffers: 4, readers: 2, one_at_a_time: false };
+        let plan = Plan { engine: Engine::Darter, block: 4096, buffers: 4, readers: 2, one_at_a_time: false, cached_read: false };
         let sh = Shared::for_test(plan);
         sh.stop.store(true, Ordering::Relaxed);
-        let inputs = [open_read(&a).unwrap(), open_read(&a).unwrap()];
+        let inputs = [open_read(&a, false).unwrap(), open_read(&a, false).unwrap()];
         let out = create_write(&b, 1 << 20).unwrap();
         let mut added = 0;
         let e = pipeline(&sh, &inputs, &out, 1 << 20, &plan, &mut added).unwrap_err();
@@ -490,7 +520,7 @@ mod tests {
         std::fs::write(&a, data(1 << 20)).unwrap();
         let plan = Plan::for_disks(false, false).with_block(1 << 18);
         let sh = Shared::for_test(plan);
-        let inputs = [open_read(&a).unwrap(), open_read(&a).unwrap()];
+        let inputs = [open_read(&a, false).unwrap(), open_read(&a, false).unwrap()];
         let out = create_write(&b, 2 << 20).unwrap();
         let mut added = 0;
         assert!(pipeline(&sh, &inputs, &out, 2 << 20, &plan, &mut added).is_err());
@@ -501,5 +531,10 @@ mod tests {
         assert_eq!(Plan::for_disks(true, true).buffers, 1);
         assert!(Plan::for_disks(true, false).one_at_a_time);
         assert!(!Plan::for_disks(false, false).one_at_a_time);
+        assert!(Plan::for_disks(false, true).cached_read);
+        assert_eq!(Plan::for_disks(false, true).readers, 1);
+        assert!(!Plan::for_disks(false, false).cached_read);
+        let p = Plan::for_disks(false, false).with_cached_read(true);
+        assert!(p.cached_read && p.readers == 1);
     }
 }

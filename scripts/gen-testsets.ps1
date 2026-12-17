@@ -10,7 +10,9 @@
   E  : 5,000 files x 3-8 MB (about 27 GB; use -PhotoCount for fewer)
   F  : 10 files x 1 GB (needs 10 GB free)
   G  : 1 file x 4 GB (small enough for most SSD write caches)
+  H  : 3 files x 1 GB (small version of F)
   M  : mixed, like a game folder: 2 x 1 GB, 20 x 100 MB, 300 x 1-8 MB, 5,000 x 4-64 KB (about 4.5 GB)
+  N  : small version of M: 1 x 512 MB, 10 x 50 MB, 100 x 1-8 MB, 2,000 x 4-64 KB (about 1.5 GB)
   Content is random bytes with a fixed seed, so everyone gets the same sets.
 
 .EXAMPLE
@@ -21,7 +23,7 @@
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Root,
-    [ValidateSet('A', 'B', 'C', 'D', 'E', 'F', 'G', 'M')][string[]]$Sets = @('A', 'C'),
+    [ValidateSet('A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'M', 'N')][string[]]$Sets = @('A', 'C'),
     [string]$SetB,
     [int]$PhotoCount = 5000
 )
@@ -133,6 +135,18 @@ if ($Sets -contains 'F') {
     }
 }
 
+if ($Sets -contains 'H') {
+    $dir = Start-Set 'H'
+    if ($dir) {
+        $buf = New-Object byte[] (4MB)
+        $rng.NextBytes($buf)
+        for ($i = 0; $i -lt 3; $i++) {
+            Write-RandomFile (Join-Path $dir ('big-{0:D2}.bin' -f $i)) (1GB) $buf
+            Write-Host "  H: $($i + 1) / 3 files"
+        }
+    }
+}
+
 if ($Sets -contains 'G') {
     $dir = Start-Set 'G'
     if ($dir) {
@@ -142,37 +156,39 @@ if ($Sets -contains 'G') {
     }
 }
 
-if ($Sets -contains 'M') {
-    $dir = Start-Set 'M'
-    if ($dir) {
-        $buf = New-Object byte[] (4MB)
-        $rng.NextBytes($buf)
-        $big = Join-Path $dir 'archive'
-        $mid = Join-Path $dir 'videos'
-        New-Item -ItemType Directory -Path $big, $mid -Force | Out-Null
-        for ($i = 0; $i -lt 2; $i++) { Write-RandomFile (Join-Path $big ('pak{0}.bin' -f $i)) (1GB) $buf }
-        for ($i = 0; $i -lt 20; $i++) { Write-RandomFile (Join-Path $mid ('movie{0:D2}.bin' -f $i)) (100MB) $buf }
-        for ($d = 0; $d -lt 10; $d++) {
-            $sub = Join-Path $dir ('textures\t{0}' -f $d)
-            New-Item -ItemType Directory -Path $sub -Force | Out-Null
-            for ($i = 0; $i -lt 30; $i++) {
-                $size = [long]$rng.Next(1MB, 8MB + 1)
-                Write-RandomFile (Join-Path $sub ('tex{0:D2}.bin' -f $i)) $size $buf
-            }
+function New-MixedSet([string]$Name, [int]$Paks, [long]$PakSize, [int]$Videos, [long]$VideoSize, [int]$TexDirs, [int]$ScriptDirs) {
+    $dir = Start-Set $Name
+    if (-not $dir) { return }
+    $buf = New-Object byte[] (4MB)
+    $rng.NextBytes($buf)
+    $big = Join-Path $dir 'archive'
+    $mid = Join-Path $dir 'videos'
+    New-Item -ItemType Directory -Path $big, $mid -Force | Out-Null
+    for ($i = 0; $i -lt $Paks; $i++) { Write-RandomFile (Join-Path $big ('pak{0}.bin' -f $i)) $PakSize $buf }
+    for ($i = 0; $i -lt $Videos; $i++) { Write-RandomFile (Join-Path $mid ('movie{0:D2}.bin' -f $i)) $VideoSize $buf }
+    for ($d = 0; $d -lt $TexDirs; $d++) {
+        $sub = Join-Path $dir ('textures\t{0}' -f $d)
+        New-Item -ItemType Directory -Path $sub -Force | Out-Null
+        for ($i = 0; $i -lt 30; $i++) {
+            $size = [long]$rng.Next(1MB, 8MB + 1)
+            Write-RandomFile (Join-Path $sub ('tex{0:D2}.bin' -f $i)) $size $buf
         }
-        $small = New-Object byte[] (64KB)
-        for ($d = 0; $d -lt 50; $d++) {
-            $sub = Join-Path $dir ('scripts\s{0:D2}' -f $d)
-            New-Item -ItemType Directory -Path $sub -Force | Out-Null
-            for ($i = 0; $i -lt 100; $i++) {
-                $rng.NextBytes($small)
-                $n = $rng.Next(4KB, 64KB + 1)
-                $fs = [System.IO.File]::Create((Join-Path $sub ('f{0:D3}.lua' -f $i)))
-                try { $fs.Write($small, 0, $n) } finally { $fs.Dispose() }
-            }
-        }
-        Write-Host "  M: done"
     }
+    $small = New-Object byte[] (64KB)
+    for ($d = 0; $d -lt $ScriptDirs; $d++) {
+        $sub = Join-Path $dir ('scripts\s{0:D2}' -f $d)
+        New-Item -ItemType Directory -Path $sub -Force | Out-Null
+        for ($i = 0; $i -lt 100; $i++) {
+            $rng.NextBytes($small)
+            $n = $rng.Next(4KB, 64KB + 1)
+            $fs = [System.IO.File]::Create((Join-Path $sub ('f{0:D3}.lua' -f $i)))
+            try { $fs.Write($small, 0, $n) } finally { $fs.Dispose() }
+        }
+    }
+    Write-Host "  ${Name}: done"
 }
+
+if ($Sets -contains 'M') { New-MixedSet 'M' 2 (1GB) 20 (100MB) 10 50 }
+if ($Sets -contains 'N') { New-MixedSet 'N' 1 (512MB) 10 (50MB) 4 20 }
 
 Write-Host ("Done in {0:N1} s." -f $sw.Elapsed.TotalSeconds)
