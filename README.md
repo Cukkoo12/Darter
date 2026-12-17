@@ -63,7 +63,7 @@ darter D:\src D:\dst --dry-run
 Exit codes: `0` success, `1` some files failed (listed at the end), `2` could not start, `130` Ctrl+C. A failed file never stops the copy.
 
 ### Right-click menu
-Copy files or folders in Explorer with Ctrl+C, right-click empty space in the target folder (or a folder) and pick **Paste with Darter**. A copy window opens; it closes by itself when done. When a file or folder cannot be copied, it asks: try again, skip it, or cancel (0.6.3). If it needs administrator permission, you can continue as administrator: Darter opens again with permission and copies what is left, skipping what is already there.
+Copy files or folders in Explorer with Ctrl+C, right-click empty space in the target folder (or a folder, or a drive in This PC such as a USB stick) and pick **Paste with Darter**. A copy window opens; it closes by itself when done. When a file or folder cannot be copied, it asks: try again, skip it, or cancel (0.6.3). If it needs administrator permission, you can continue as administrator: Darter opens again with permission and copies what is left, skipping what is already there.
 
 On Windows 11 the entry is under **Show more options**. **Hold Shift while you right-click** to open the full menu directly.
 
@@ -155,7 +155,7 @@ Seçeneklerin tam listesi için yukarıdaki İngilizce tabloya bakın veya `dart
 Çıkış kodları: `0` başarılı, `1` bazı dosyalarda hata (liste sonda), `2` başlatılamadı, `130` Ctrl+C. Hatalı bir dosya kopyayı durdurmaz.
 
 ### Sağ tık menüsü
-Explorer'da dosya ya da klasörleri Ctrl+C ile kopyalayın, hedef klasörde boş bir yere (ya da bir klasörün üstüne) sağ tıklayıp **Darter ile yapıştır**'ı seçin. Kopyalama penceresi açılır; bitince kendiliğinden kapanır. Bir dosya ya da klasör kopyalanamazsa sorar: tekrar dene, atla ya da iptal (0.6.3). Yönetici izni gerekiyorsa yönetici olarak devam edebilirsiniz: Darter izinle yeniden açılır ve kalanları kopyalar, zaten kopyalanmış olanları atlar.
+Explorer'da dosya ya da klasörleri Ctrl+C ile kopyalayın, hedef klasörde boş bir yere (ya da bir klasörün ya da Bu bilgisayar'daki bir sürücünün, örneğin USB belleğin üstüne) sağ tıklayıp **Darter ile yapıştır**'ı seçin. Kopyalama penceresi açılır; bitince kendiliğinden kapanır. Bir dosya ya da klasör kopyalanamazsa sorar: tekrar dene, atla ya da iptal (0.6.3). Yönetici izni gerekiyorsa yönetici olarak devam edebilirsiniz: Darter izinle yeniden açılır ve kalanları kopyalar, zaten kopyalanmış olanları atlar.
 
 Windows 11'de giriş **Daha fazla seçenek göster** altındadır. **Shift'e basılı tutup sağ tıklarsanız** tam menü doğrudan açılır.
 
