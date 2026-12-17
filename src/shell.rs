@@ -83,22 +83,24 @@ impl MenuLang {
     }
 }
 
-/// Text of the two menu entries: (empty space in a folder, on a folder).
-pub fn menu_labels(lang: MenuLang) -> [&'static str; 2] {
+/// Text of the menu entries: empty space in a folder, on a folder, on a drive.
+pub fn menu_labels(lang: MenuLang) -> [&'static str; 3] {
     match lang {
-        MenuLang::Tr => ["Darter ile yapıştır", "Darter ile bu klasöre yapıştır"],
-        MenuLang::En => ["Paste with Darter", "Paste into this folder with Darter"],
+        MenuLang::Tr => ["Darter ile yapıştır", "Darter ile bu klasöre yapıştır", "Darter ile bu sürücüye yapıştır"],
+        MenuLang::En => ["Paste with Darter", "Paste into this folder with Darter", "Paste into this drive with Darter"],
     }
 }
 
 /// Registry keys of the menu entries, under HKCU\Software\Classes, with the
 /// argument Explorer passes.
 #[cfg(windows)]
-const KEYS: [(&str, &str); 2] = [
+const KEYS: [(&str, &str); 3] = [
     // Right-click on empty space inside a folder.
     (r"Directory\Background\shell\Darter", "%V"),
     // Right-click on a folder.
     (r"Directory\shell\Darter", "%1"),
+    // Right-click on a drive in "This PC" (USB sticks and external disks too).
+    (r"Drive\shell\Darter", "%1"),
 ];
 
 #[cfg(windows)]
@@ -226,6 +228,7 @@ mod tests {
         assert_eq!(MenuLang::parse("de"), None);
         assert_eq!(menu_labels(MenuLang::Tr)[0], "Darter ile yapıştır");
         assert_eq!(menu_labels(MenuLang::En)[0], "Paste with Darter");
+        assert_eq!(menu_labels(MenuLang::Tr)[2], "Darter ile bu sürücüye yapıştır");
     }
 
     use super::*;
