@@ -40,17 +40,35 @@ function Fix-Drive([string]$d) {
     if ($d -match '^[A-Za-z]$') { $d += ':' }
     return $d.ToUpperInvariant()
 }
+function Test-Drive([string]$d) { return ($d -match '^[A-Z]:$') -and (Test-Path -LiteralPath "$d\") }
 if (-not $Disk1) {
+    $drives = @(Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Free -gt 0 })
     Write-Host "Drives / Suruculer:"
-    Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Free -gt 0 } | ForEach-Object {
-        Write-Host ("  {0}:  {1:N1} GB free / bos" -f $_.Name, ($_.Free / 1GB))
-    }
-    $Disk1 = Read-Host "First disk (test files are made here), e.g. C / Birinci disk, or. C"
-    $Disk2 = Read-Host "Second disk for disk-to-disk copy, empty to skip / Ikinci disk, bos birakirsan atlanir"
+    foreach ($d in $drives) { Write-Host ("  {0}:  {1:N1} GB free / bos" -f $d.Name, ($d.Free / 1GB)) }
+    $def1 = if ($drives.Name -contains 'C') { 'C:' } else { "$($drives[0].Name):" }
+    do {
+        $in = Read-Host "First disk, test files are made here / Birinci disk, test dosyalari buraya [Enter = $def1]"
+        $Disk1 = if ($in.Trim()) { Fix-Drive $in } else { $def1 }
+        if (-not (Test-Drive $Disk1)) { Write-Host "  '$Disk1' not found / bulunamadi"; $Disk1 = $null }
+    } until ($Disk1)
+    $other = @($drives | Where-Object { "$($_.Name):" -ne $Disk1 } | Select-Object -First 1)
+    $def2 = if ($other.Count) { "$($other[0].Name):" } else { '' }
+    do {
+        $in = Read-Host "Second disk for disk-to-disk copy, - to skip / Ikinci disk, atlamak icin - [Enter = $(if ($def2) { $def2 } else { 'skip/atla' })]"
+        $in = $in.Trim()
+        if ($in -eq '-') { $Disk2 = $null; break }
+        $Disk2 = if ($in) { Fix-Drive $in } else { $def2 }
+        if (-not $Disk2) { break }
+        if (-not (Test-Drive $Disk2)) { Write-Host "  '$Disk2' not found / bulunamadi"; $Disk2 = $null; continue }
+        break
+    } while ($true)
 }
 $Disk1 = Fix-Drive $Disk1
 if ($Disk2) { $Disk2 = Fix-Drive $Disk2 }
+if (-not (Test-Drive $Disk1)) { throw "Drive '$Disk1' not found." }
+if ($Disk2 -and -not (Test-Drive $Disk2)) { throw "Drive '$Disk2' not found." }
 if ($Disk2 -eq $Disk1) { $Disk2 = $null }
+Write-Host "Disk1: $Disk1   Disk2: $(if ($Disk2) { $Disk2 } else { '-' })"
 if (-not (Test-Path -LiteralPath $Darter)) { throw "darter.exe not found at $Darter (use -Darter)." }
 
 $sets = @('G', 'F', 'M')
