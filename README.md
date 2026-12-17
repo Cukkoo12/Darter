@@ -25,7 +25,7 @@ Darter copies a folder tree to a destination, built to be fast on folders with t
 - Installer with no admin rights needed; menu in English or Turkish
 
 ### Install
-1. Download `Darter-Setup-0.6.3.exe` from [Releases](../../releases) and run it.
+1. Download `Darter-Setup-0.6.4.exe` from [Releases](../../releases) and run it.
 2. Pick what you want: PATH entry, right-click menu, Start menu shortcut.
 3. Open a new terminal and run `darter --help`.
 
@@ -63,9 +63,11 @@ darter D:\src D:\dst --dry-run
 Exit codes: `0` success, `1` some files failed (listed at the end), `2` could not start, `130` Ctrl+C. A failed file never stops the copy.
 
 ### Right-click menu
-Copy files or folders in Explorer with Ctrl+C, right-click empty space in the target folder (or a folder, or a drive in This PC such as a USB stick) and pick **Paste with Darter**. A copy window opens; it closes by itself when done. When a file or folder cannot be copied, it asks: try again, skip it, or cancel (0.6.3). If it needs administrator permission, you can continue as administrator: Darter opens again with permission and copies what is left, skipping what is already there.
+Copy files or folders in Explorer with Ctrl+C, right-click empty space in the target folder (or a folder, a drive in This PC such as a USB stick, or a phone folder) and pick **Paste with Darter** (on a folder: **Paste into this folder with Darter**). A copy window opens; it closes by itself when done. When a file or folder cannot be copied, it asks: try again, skip it, or cancel (0.6.3). If it needs administrator permission, you can continue as administrator: Darter opens again with permission and copies what is left, skipping what is already there.
 
 On Windows 11 the entry is under **Show more options**. **Hold Shift while you right-click** to open the full menu directly.
+
+**Phones (0.6.4):** to paste onto an Android phone connected by USB (set to File transfer), right-click a folder on the phone, its storage (e.g. Internal storage), or the open folder in Explorer's left pane, and pick **Paste into this folder with Darter**. Windows does not show the menu on empty space inside a phone folder. Darter copies over MTP itself; in a test with 246 files (295 MB) it took 12.6 s, Explorer 58.1 s. When a file with the same name is already on the phone, it asks: replace, skip, or keep both. On replace, the new file is uploaded completely before the old one is deleted.
 
 Files cut with Ctrl+X are copied too; the source is not deleted. The command-line `darter` never asks about conflicts: it overwrites, or skips unchanged files with `--update`.
 
@@ -119,7 +121,7 @@ cargo test
 ```
 Cross-compile from Linux: `rustup target add x86_64-pc-windows-gnu`, install mingw-w64, then `cargo build --release --target x86_64-pc-windows-gnu`.
 
-Installer (needs NSIS): `./installer/build-installer.sh`, or on Windows `makensis -DVERSION=0.6.3 installer\darter.nsi`.
+Installer (needs NSIS): `./installer/build-installer.sh`, or on Windows `makensis -DVERSION=0.6.4 installer\darter.nsi`.
 
 ### License
 [MIT](LICENSE)
@@ -140,7 +142,7 @@ Darter bir klasör ağacını hedefe kopyalar; binlerce küçük dosyalı klasö
 - Yönetici izni istemeyen kurulum; menü Türkçe veya İngilizce
 
 ### Kurulum
-1. [Releases](../../releases) sayfasından `Darter-Setup-0.6.3.exe`'yi indirip çalıştırın.
+1. [Releases](../../releases) sayfasından `Darter-Setup-0.6.4.exe`'yi indirip çalıştırın.
 2. İstediklerinizi seçin: PATH, sağ tık menüsü, Başlat menüsü kısayolu.
 3. Yeni bir terminal açıp `darter --help` yazın.
 
@@ -155,9 +157,11 @@ Seçeneklerin tam listesi için yukarıdaki İngilizce tabloya bakın veya `dart
 Çıkış kodları: `0` başarılı, `1` bazı dosyalarda hata (liste sonda), `2` başlatılamadı, `130` Ctrl+C. Hatalı bir dosya kopyayı durdurmaz.
 
 ### Sağ tık menüsü
-Explorer'da dosya ya da klasörleri Ctrl+C ile kopyalayın, hedef klasörde boş bir yere (ya da bir klasörün ya da Bu bilgisayar'daki bir sürücünün, örneğin USB belleğin üstüne) sağ tıklayıp **Darter ile yapıştır**'ı seçin. Kopyalama penceresi açılır; bitince kendiliğinden kapanır. Bir dosya ya da klasör kopyalanamazsa sorar: tekrar dene, atla ya da iptal (0.6.3). Yönetici izni gerekiyorsa yönetici olarak devam edebilirsiniz: Darter izinle yeniden açılır ve kalanları kopyalar, zaten kopyalanmış olanları atlar.
+Explorer'da dosya ya da klasörleri Ctrl+C ile kopyalayın, hedef klasörde boş bir yere (ya da bir klasörün, Bu bilgisayar'daki bir sürücünün, örneğin USB belleğin, ya da telefondaki bir klasörün üstüne) sağ tıklayıp **Darter ile yapıştır**'ı (klasörün üstünde: **Darter ile bu klasöre yapıştır**) seçin. Kopyalama penceresi açılır; bitince kendiliğinden kapanır. Bir dosya ya da klasör kopyalanamazsa sorar: tekrar dene, atla ya da iptal (0.6.3). Yönetici izni gerekiyorsa yönetici olarak devam edebilirsiniz: Darter izinle yeniden açılır ve kalanları kopyalar, zaten kopyalanmış olanları atlar.
 
 Windows 11'de giriş **Daha fazla seçenek göster** altındadır. **Shift'e basılı tutup sağ tıklarsanız** tam menü doğrudan açılır.
+
+**Telefon (0.6.4):** USB ile bağlı (Dosya aktarımı seçili) bir Android telefona yapıştırmak için telefondaki bir klasöre, depolamaya (örneğin Dahili depolama) ya da Gezgin'in sol bölmesinde açık olan klasöre sağ tıklayıp **Darter ile bu klasöre yapıştır**'ı seçin. Windows, telefon klasörünün içinde boş yerde bu menüyü göstermiyor. Darter telefona MTP ile kendisi kopyalar; 246 dosyalık (295 MB) bir testte 12,6 sn sürdü, Gezgin'de 58,1 sn. Telefonda aynı adlı dosya varsa sorar: değiştir, atla ya da ikisini de tut. Değiştir'de yeni dosya tamamen gönderilmeden eskisi silinmez.
 
 ### Ölçümler
 Set: 100.000 dosya × 4 KB (409,6 MB). Makine: i5-12450H, NVMe SSD, Windows 11, sıcak önbellek. Tablo yukarıdaki İngilizce bölümde.

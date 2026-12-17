@@ -26,6 +26,7 @@ ManifestDPIAware true
 !define MENU_KEY1 "Software\Classes\Directory\Background\shell\Darter"
 !define MENU_KEY2 "Software\Classes\Directory\shell\Darter"
 !define MENU_KEY3 "Software\Classes\Drive\shell\Darter"
+!define MENU_KEY4 "Software\Classes\Folder\shell\Darter"
 
 Name "${APP} ${VERSION}"
 OutFile "${OUTFILE}"
@@ -188,6 +189,7 @@ Section "Uninstall"
   DeleteRegKey HKCU "${MENU_KEY1}"
   DeleteRegKey HKCU "${MENU_KEY2}"
   DeleteRegKey HKCU "${MENU_KEY3}"
+  DeleteRegKey HKCU "${MENU_KEY4}"
 
   ; PATH
   ${If} ${FileExists} "$INSTDIR\path.ps1"

@@ -83,25 +83,28 @@ impl MenuLang {
     }
 }
 
-/// Text of the menu entries: empty space in a folder, on a folder, on a drive.
-pub fn menu_labels(lang: MenuLang) -> [&'static str; 3] {
+/// Text of the menu entries: (empty space in a folder, on a folder, drive or phone folder).
+pub fn menu_labels(lang: MenuLang) -> [&'static str; 2] {
     match lang {
-        MenuLang::Tr => ["Darter ile yapıştır", "Darter ile bu klasöre yapıştır", "Darter ile bu sürücüye yapıştır"],
-        MenuLang::En => ["Paste with Darter", "Paste into this folder with Darter", "Paste into this drive with Darter"],
+        MenuLang::Tr => ["Darter ile yapıştır", "Darter ile bu klasöre yapıştır"],
+        MenuLang::En => ["Paste with Darter", "Paste into this folder with Darter"],
     }
 }
 
 /// Registry keys of the menu entries, under HKCU\Software\Classes, with the
-/// argument Explorer passes.
+/// arguments Explorer passes to darterw.
 #[cfg(windows)]
-const KEYS: [(&str, &str); 3] = [
+const KEYS: [(&str, &str); 2] = [
     // Right-click on empty space inside a folder.
-    (r"Directory\Background\shell\Darter", "%V"),
-    // Right-click on a folder.
-    (r"Directory\shell\Darter", "%1"),
-    // Right-click on a drive in "This PC" (USB sticks and external disks too).
-    (r"Drive\shell\Darter", "%1"),
+    (r"Directory\Background\shell\Darter", r#"--paste "%V""#),
+    // Right-click on a folder, a drive, or a folder on a phone. "Folder" covers folders that are
+    // not on a disk too (a phone's), and %I passes the item itself, which works for both.
+    (r"Folder\shell\Darter", "--paste-item %I"),
 ];
+
+/// Entries older versions added (replaced by the Folder one).
+#[cfg(windows)]
+const OLD_KEYS: [&str; 2] = [r"Directory\shell\Darter", r"Drive\shell\Darter"];
 
 #[cfg(windows)]
 fn reg(args: &[&str]) -> Result<(), String> {
@@ -124,16 +127,25 @@ pub fn install_menu(lang: MenuLang) -> Result<PathBuf, String> {
     let exe_s = exe.display().to_string();
     // The copy window (darterw.exe) when it is next to darter.exe, else the console.
     let runner = exe.with_file_name("darterw.exe");
-    let runner = if runner.is_file() { runner } else { exe.clone() };
+    let windowed = runner.is_file();
+    let runner = if windowed { runner } else { exe.clone() };
     let runner_s = runner.display().to_string();
-    for ((key, arg), label) in KEYS.into_iter().zip(menu_labels(lang)) {
+    for key in OLD_KEYS {
+        let _ = reg(&["delete", &format!(r"HKCU\Software\Classes\{key}"), "/f"]);
+    }
+    let mut keys = KEYS;
+    if !windowed {
+        // Only darterw reads %I; the console version gets folders on a disk the old way.
+        keys[1] = (OLD_KEYS[0], r#"--paste "%1""#);
+    }
+    for ((key, arg), label) in keys.into_iter().zip(menu_labels(lang)) {
         let base = format!(r"HKCU\Software\Classes\{key}");
         reg(&["add", &base, "/ve", "/d", label, "/f"])?;
         // Older versions set only the default value; MUIVerb wins over it if
         // some other tool wrote one, so keep both the same.
         reg(&["add", &base, "/v", "MUIVerb", "/d", label, "/f"])?;
         reg(&["add", &base, "/v", "Icon", "/d", &format!("{exe_s},0"), "/f"])?;
-        let cmd = format!("\"{runner_s}\" --paste \"{arg}\"");
+        let cmd = format!("\"{runner_s}\" {arg}");
         reg(&["add", &format!(r"{base}\command"), "/ve", "/d", &cmd, "/f"])?;
     }
     Ok(exe)
@@ -141,7 +153,7 @@ pub fn install_menu(lang: MenuLang) -> Result<PathBuf, String> {
 
 #[cfg(windows)]
 pub fn uninstall_menu() -> Result<(), String> {
-    for (key, _) in KEYS {
+    for key in KEYS.iter().map(|(k, _)| *k).chain(OLD_KEYS) {
         // A key that is not there is fine.
         let _ = reg(&["delete", &format!(r"HKCU\Software\Classes\{key}"), "/f"]);
     }
@@ -156,6 +168,94 @@ pub fn install_menu(_lang: MenuLang) -> Result<PathBuf, String> {
 #[cfg(not(windows))]
 pub fn uninstall_menu() -> Result<(), String> {
     Err("the right-click menu is only for Windows".into())
+}
+
+/// What the right-click menu was opened on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClickedItem {
+    /// A folder or drive on disk.
+    Folder(PathBuf),
+    /// A folder (or the storage, or the device) inside a phone.
+    Phone(crate::phone::ShellTarget),
+    /// Anything else (a zip file, a library...): its display name.
+    Other(String),
+}
+
+/// Reads the item Explorer passes with `%I` (":handle:process" of a shared item ID list).
+#[cfg(windows)]
+pub fn clicked_item(token: &str) -> Result<ClickedItem, String> {
+    use windows_sys::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED};
+    use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
+    use windows_sys::Win32::UI::Shell::{
+        ILClone, ILFree, ILGetSize, ILRemoveLastID, SHGetNameFromIDList, SHLockShared, SHUnlockShared,
+        SIGDN, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY,
+    };
+
+    let mut parts = token.trim().trim_start_matches(':').split(':');
+    let handle: usize = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let pid: u32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+    if handle == 0 {
+        return Err("Explorer did not say which item was clicked".into());
+    }
+
+    unsafe fn name(pidl: *const ITEMIDLIST, kind: SIGDN) -> Option<String> {
+        let mut out: windows_sys::core::PWSTR = std::ptr::null_mut();
+        if SHGetNameFromIDList(pidl, kind, &mut out) != 0 || out.is_null() {
+            return None;
+        }
+        let mut len = 0;
+        while *out.add(len) != 0 {
+            len += 1;
+        }
+        let s = String::from_utf16_lossy(std::slice::from_raw_parts(out, len));
+        CoTaskMemFree(out as *const _);
+        Some(s)
+    }
+
+    unsafe {
+        CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+        let shared = SHLockShared(handle as _, pid);
+        if shared.is_null() {
+            return Err("could not read the clicked item from Explorer".into());
+        }
+        let pidl = ILClone(shared as *const ITEMIDLIST);
+        SHUnlockShared(shared);
+        if pidl.is_null() {
+            return Err("could not read the clicked item from Explorer".into());
+        }
+
+        let display = name(pidl, SIGDN_NORMALDISPLAY).unwrap_or_default();
+        if let Some(p) = name(pidl, SIGDN_FILESYSPATH) {
+            let p = PathBuf::from(p);
+            ILFree(pidl);
+            return Ok(if p.is_dir() { ClickedItem::Folder(p) } else { ClickedItem::Other(display) });
+        }
+
+        // Not on disk: collect the names of the item and its parents, outermost first.
+        let mut chain = Vec::new();
+        loop {
+            if ILGetSize(pidl) <= 2 {
+                break;
+            }
+            let parsing = name(pidl, SIGDN_DESKTOPABSOLUTEPARSING).unwrap_or_default();
+            let shown = name(pidl, SIGDN_NORMALDISPLAY).unwrap_or_default();
+            chain.push((parsing, shown));
+            if ILRemoveLastID(pidl) == 0 {
+                break;
+            }
+        }
+        ILFree(pidl);
+        chain.reverse();
+        Ok(match crate::phone::shell_target(&chain) {
+            Some(t) => ClickedItem::Phone(t),
+            None => ClickedItem::Other(display),
+        })
+    }
+}
+
+#[cfg(not(windows))]
+pub fn clicked_item(_token: &str) -> Result<ClickedItem, String> {
+    Err("--paste-item works only on Windows".into())
 }
 
 /// Explorer passes a drive root as `D:\"` (the `\"` eats the closing quote): undo it.
@@ -228,7 +328,7 @@ mod tests {
         assert_eq!(MenuLang::parse("de"), None);
         assert_eq!(menu_labels(MenuLang::Tr)[0], "Darter ile yapıştır");
         assert_eq!(menu_labels(MenuLang::En)[0], "Paste with Darter");
-        assert_eq!(menu_labels(MenuLang::Tr)[2], "Darter ile bu sürücüye yapıştır");
+        assert_eq!(menu_labels(MenuLang::Tr)[1], "Darter ile bu klasöre yapıştır");
     }
 
     use super::*;

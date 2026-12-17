@@ -3,6 +3,8 @@
 //! the current file and a Cancel button instead of a console.
 //!
 //! Usage: darterw --paste FOLDER
+//!        darterw --paste-item %I   (the item Explorer's menu was opened on: a
+//!        folder, a drive or a folder inside a phone)
 //!        darterw --paste FOLDER --admin ITEM...   (run again with administrator
 //!        permission: copies ITEM... and skips what is already there unchanged)
 
@@ -209,7 +211,28 @@ mod win {
         // darterw --paste FOLDER  (a bare FOLDER works too)
         let args: Vec<_> = std::env::args_os().skip(1).collect();
         let mut admin_items: Option<Vec<PathBuf>> = None;
+        let mut phone: Option<darter::phone::ShellTarget> = None;
         let dest = match args.as_slice() {
+            [flag, token] if flag == "--paste-item" => match shell::clicked_item(&token.to_string_lossy()) {
+                Ok(shell::ClickedItem::Folder(p)) => p,
+                Ok(shell::ClickedItem::Phone(t)) => {
+                    phone = Some(t);
+                    PathBuf::new()
+                }
+                Ok(shell::ClickedItem::Other(name)) => {
+                    let msg = if text.tr {
+                        format!("\"{name}\" içine yapıştırılamaz. Bir klasöre, sürücüye ya da telefondaki bir klasöre sağ tıklayın.")
+                    } else {
+                        format!("Cannot paste into \"{name}\". Right-click a folder, a drive or a folder on a phone.")
+                    };
+                    message_box(&msg, "Darter", MB_OK | MB_ICONINFORMATION);
+                    return 2;
+                }
+                Err(e) => {
+                    message_box(&e, "Darter", MB_OK | MB_ICONWARNING);
+                    return 2;
+                }
+            },
             [flag, d] if flag == "--paste" => PathBuf::from(d),
             [d] if d != "--paste" => PathBuf::from(d),
             [flag, d, admin, rest @ ..] if flag == "--paste" && admin == "--admin" && !rest.is_empty() => {
@@ -249,14 +272,28 @@ mod win {
                 return 2;
             }
         };
-        let plan = shell::paste_plan(&items, &dest);
+        let plan = match &phone {
+            Some(_) => shell::PastePlan {
+                jobs: items.iter().map(|p| (p.clone(), PathBuf::new())).collect(),
+                skipped: Vec::new(),
+            },
+            None => shell::paste_plan(&items, &dest),
+        };
 
         let from = items
             .first()
             .and_then(|p| p.parent())
             .map(folder_label)
             .unwrap_or_default();
-        let to = folder_label(&dest);
+        let to = match &phone {
+            Some(t) => t
+                .folders
+                .last()
+                .or(t.storage_name.as_ref())
+                .unwrap_or(&t.device_name)
+                .clone(),
+            None => folder_label(&dest),
+        };
 
         let stop = Arc::new(AtomicBool::new(false));
         let _ = APP.set(App {
@@ -278,7 +315,11 @@ mod win {
             shown: AtomicBool::new(false),
             marquee: AtomicBool::new(true),
             exit_code: AtomicI32::new(0),
-            admin_args: if unsafe { IsUserAnAdmin() } != 0 { None } else { admin_command(&dest, &items) },
+            admin_args: if phone.is_some() || unsafe { IsUserAnAdmin() } != 0 {
+                None
+            } else {
+                admin_command(&dest, &items)
+            },
             elevate: AtomicBool::new(false),
             handed_over: AtomicBool::new(false),
             elevate_path: Mutex::new(None),
@@ -302,6 +343,15 @@ mod win {
         let jobs = plan.jobs;
         let asker = Arc::new(Asker::default());
         let err_asker = Arc::new(ErrAsker::default());
+        if let Some(target) = phone {
+            std::thread::spawn(move || {
+                copy_to_phone(&target, &items, &err_asker);
+                let a = app();
+                a.done.store(true, Ordering::Relaxed);
+                unsafe { PostMessageW(h(&H_MAIN), WM_DONE, 0, 0) };
+            });
+            return message_loop();
+        }
         std::thread::spawn(move || {
             let a = app();
             for (src, dst) in jobs {
@@ -338,7 +388,10 @@ mod win {
             unsafe { PostMessageW(h(&H_MAIN), WM_DONE, 0, 0) };
         });
 
-        // Message loop.
+        message_loop()
+    }
+
+    fn message_loop() -> i32 {
         unsafe {
             let mut msg: MSG = std::mem::zeroed();
             while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
@@ -349,6 +402,81 @@ mod win {
             }
         }
         app().exit_code.load(Ordering::Relaxed)
+    }
+
+    // ---------- pasting onto a phone ----------
+
+    /// Copies `items` into the phone folder over MTP (the way that was about
+    /// 4.6 times faster than Explorer in the phone test).
+    fn copy_to_phone(target: &darter::phone::ShellTarget, items: &[PathBuf], err_asker: &ErrAsker) {
+        let a = app();
+        let t = &a.text;
+        let stats = Arc::new(Stats::default());
+        *a.cur.lock().unwrap() = Some(stats.clone());
+        match darter::phone::open_target(target) {
+            Ok(opened) => {
+                let asker = PhoneAsker::default();
+                let mut job = darter::phone::PhoneCopy::new(&opened.fs, &stats, &a.stop);
+                job.on_conflict = Some(&asker);
+                job.on_error = Some(err_asker);
+                let sum = job.run(items, opened.folder, &opened.folder_name);
+                let mut cur = a.cur.lock().unwrap();
+                a.base_files.fetch_add(sum.files, Ordering::Relaxed);
+                a.base_bytes.fetch_add(sum.bytes, Ordering::Relaxed);
+                a.base_other.fetch_add(sum.skipped + sum.errors.len() as u64, Ordering::Relaxed);
+                a.errors.lock().unwrap().extend(sum.errors);
+                *cur = None;
+            }
+            Err(e) => {
+                let message = if t.tr {
+                    format!(
+                        "Telefona bağlanılamadı ({e}). Telefonun kilidi açık olsun ve USB ayarı \"Dosya aktarımı\" seçili olsun."
+                    )
+                } else {
+                    format!("Could not connect to the phone ({e}). Unlock the phone and set USB to \"File transfer\".")
+                };
+                *a.cur.lock().unwrap() = None;
+                a.errors.lock().unwrap().push(ErrorItem {
+                    path: PathBuf::from(&target.device_name),
+                    message,
+                });
+            }
+        }
+    }
+
+    /// The same-name question for a file on the phone.
+    #[derive(Default)]
+    struct PhoneAsker {
+        for_all: Mutex<Option<darter::Conflict>>,
+    }
+
+    impl darter::phone::PhoneConflictAsk for PhoneAsker {
+        fn ask(
+            &self,
+            _src: &std::path::Path,
+            folder: &str,
+            name: &str,
+            other: &str,
+            src_size: u64,
+            dst_size: u64,
+        ) -> darter::Conflict {
+            let _one = DIALOG.lock().unwrap_or_else(|e| e.into_inner());
+            let mut all = self.for_all.lock().unwrap();
+            if let Some(c) = *all {
+                return c;
+            }
+            if app().stop.load(Ordering::Relaxed) {
+                return darter::Conflict::Cancel;
+            }
+            let (answer, same_for_rest) =
+                conflict_dialog_parts(name, folder, other, (src_size, false), (dst_size, false));
+            if answer == darter::Conflict::Cancel {
+                on_button();
+            } else if same_for_rest {
+                *all = Some(answer);
+            }
+            answer
+        }
     }
 
     // ---------- window ----------
@@ -835,13 +963,6 @@ mod win {
         src_meta: &std::fs::Metadata,
         dst_meta: &std::fs::Metadata,
     ) -> (darter::Conflict, bool) {
-        use windows_sys::Win32::UI::Controls::{
-            TaskDialogIndirect, TASKDIALOGCONFIG, TASKDIALOG_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION,
-            TDF_POSITION_RELATIVE_TO_WINDOW, TDF_USE_COMMAND_LINKS, TDCBF_CANCEL_BUTTON,
-            TD_WARNING_ICON,
-        };
-        let a = app();
-        let t = &a.text;
         let name = dst
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -856,6 +977,31 @@ mod win {
             (Ok(x), Ok(y)) if y > x => (false, true),
             _ => (false, false),
         };
+        conflict_dialog_parts(
+            &name,
+            &folder,
+            &other,
+            (src_meta.len(), src_newer),
+            (dst_meta.len(), dst_newer),
+        )
+    }
+
+    /// The same-name dialog. `src` and `dst`: (size, is the newer one).
+    fn conflict_dialog_parts(
+        name: &str,
+        folder: &str,
+        other: &str,
+        src: (u64, bool),
+        dst: (u64, bool),
+    ) -> (darter::Conflict, bool) {
+        use windows_sys::Win32::UI::Controls::{
+            TaskDialogIndirect, TASKDIALOGCONFIG, TASKDIALOG_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION,
+            TDF_POSITION_RELATIVE_TO_WINDOW, TDF_USE_COMMAND_LINKS, TDCBF_CANCEL_BUTTON,
+            TD_WARNING_ICON,
+        };
+        let a = app();
+        let t = &a.text;
+        let (src_newer, dst_newer) = (src.1, dst.1);
         let newer = |b: bool| if b { t.t(" (daha yeni)", " (newer)") } else { "" };
 
         let title = wide(&format!("{} - Darter", t.t("Dosyayı değiştir veya atla", "Replace or skip the file")));
@@ -867,10 +1013,10 @@ mod win {
         let content = wide(&format!(
             "{}: {}{}\n{}: {}{}",
             t.t("Kopyalanan dosya", "File being copied"),
-            t.size(src_meta.len()),
+            t.size(src.0),
             newer(src_newer),
             t.t("Hedefteki dosya", "File in the folder"),
-            t.size(dst_meta.len()),
+            t.size(dst.0),
             newer(dst_newer),
         ));
         let b1 = wide(t.t("Hedefteki dosyayı değiştir", "Replace the file in the folder"));

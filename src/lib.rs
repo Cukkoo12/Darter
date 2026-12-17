@@ -7,6 +7,7 @@ pub mod disk;
 pub mod engine;
 pub mod meta;
 pub mod paths;
+pub mod phone;
 pub mod report;
 pub mod shell;
 pub mod verify;
