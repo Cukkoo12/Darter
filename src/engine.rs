@@ -38,6 +38,8 @@ pub struct Options {
     pub large_block: Option<u64>,
     /// Source reads for large files: None = cached on one disk, direct otherwise.
     pub large_cached_read: Option<bool>,
+    /// Copy several large files at the same time (default: one at a time).
+    pub large_parallel: bool,
     pub progress: bool,
     /// Print each file in dry-run mode.
     pub list: bool,
@@ -112,6 +114,7 @@ impl Options {
             large_engine: LargeEngine::Auto,
             large_block: None,
             large_cached_read: None,
+            large_parallel: false,
             progress: false,
             list: false,
             stats: None,
@@ -368,6 +371,9 @@ fn large_plan(opts: &Options, src: &Path, dst: &Path, ks: disk::DiskKind, kd: di
     let mut plan = Plan::for_disks(hdd, disk::same_disk(src, dst));
     if let Some(b) = opts.large_block {
         plan = plan.with_block(b);
+    }
+    if opts.large_parallel {
+        plan = plan.with_parallel(true);
     }
     if let Some(c) = opts.large_cached_read {
         plan = plan.with_cached_read(c);

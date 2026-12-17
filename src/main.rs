@@ -72,6 +72,9 @@ struct Cli {
     /// How large files are read: auto (through the cache when both sides share a disk), cached or direct
     #[arg(long, value_name = "MODE", default_value = "auto", value_parser = parse_read)]
     large_read: ReadMode,
+    /// Copy several large files at the same time (default: one at a time, small files still in parallel)
+    #[arg(long)]
+    large_parallel: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -169,6 +172,7 @@ fn make_opts(cli: &Cli, src: PathBuf, dst: PathBuf) -> Options {
     opts.large_engine = cli.large_engine;
     opts.large_block = cli.large_block;
     opts.large_cached_read = cli.large_read.0;
+    opts.large_parallel = cli.large_parallel;
     opts.progress = !cli.quiet && std::io::stderr().is_terminal();
     opts.list = !cli.json;
     opts

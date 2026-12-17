@@ -5,8 +5,9 @@
 //! Darter says done, the data is on the disk), the source is read
 //! unbuffered too unless both files share a disk, the target is reserved up
 //! front so it is not fragmented, and the block size follows the disks:
-//! - SSD/NVMe: 8 MB blocks, 2 readers, 4 buffers (reads and writes overlap);
-//!   on one disk, 1 cached reader (a source still in RAM costs no disk reads)
+//! - SSD/NVMe: 8 MB blocks, 2 readers, 4 buffers (reads and writes overlap),
+//!   one large file at a time; on one disk, 1 cached reader (a source still
+//!   in RAM costs no disk reads)
 //! - HDD, same physical disk: 64 MB blocks, 1 buffer (few long seeks
 //!   instead of one seek per megabyte)
 //! - HDD on one side: 16 MB blocks, 1 reader, 4 buffers, one large file at a time
@@ -44,7 +45,10 @@ pub struct Plan {
     pub block: usize,
     pub buffers: usize,
     pub readers: usize,
-    /// Copy only one large file at a time (HDD: parallel streams cause seeks).
+    /// Copy only one large file at a time. HDD: parallel streams cause seeks.
+    /// SSD: one stream already fills an NVMe disk, and on a slow target
+    /// (QLC, write cache used up) parallel streams only slow each other.
+    /// Small files still go in parallel next to it.
     pub one_at_a_time: bool,
     /// Read the source through the Windows file cache (writes stay direct).
     /// Used when source and target share a disk: a source that is still in
@@ -78,7 +82,7 @@ impl Plan {
                 block: 8 << 20,
                 buffers: 4,
                 readers: 1,
-                one_at_a_time: false,
+                one_at_a_time: true,
                 cached_read: true,
             },
             (false, false) => Plan {
@@ -86,7 +90,7 @@ impl Plan {
                 block: 8 << 20,
                 buffers: 4,
                 readers: 2,
-                one_at_a_time: false,
+                one_at_a_time: true,
                 cached_read: false,
             },
         }
@@ -96,6 +100,12 @@ impl Plan {
     pub fn with_block(mut self, bytes: u64) -> Plan {
         let mb = bytes.div_ceil(1 << 20).clamp(1, 256);
         self.block = (mb as usize) << 20;
+        self
+    }
+
+    /// Lets several large files be copied at the same time.
+    pub fn with_parallel(mut self, parallel: bool) -> Plan {
+        self.one_at_a_time = !parallel;
         self
     }
 
@@ -530,7 +540,8 @@ mod tests {
     fn plans() {
         assert_eq!(Plan::for_disks(true, true).buffers, 1);
         assert!(Plan::for_disks(true, false).one_at_a_time);
-        assert!(!Plan::for_disks(false, false).one_at_a_time);
+        assert!(Plan::for_disks(false, false).one_at_a_time);
+        assert!(!Plan::for_disks(false, false).with_parallel(true).one_at_a_time);
         assert!(Plan::for_disks(false, true).cached_read);
         assert_eq!(Plan::for_disks(false, true).readers, 1);
         assert!(!Plan::for_disks(false, false).cached_read);

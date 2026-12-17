@@ -15,6 +15,7 @@
     teracopy    TeraCopy, if installed (or -TeraCopyPath). Close TeraCopy before you start.
     darterDirect  darter.exe --large-read direct: large files read past the Windows
                 cache even on one disk (how 0.6.0 did it)
+    darterPar   darter.exe --large-parallel: several large files at once (how 0.6.1 did it)
     darter      darter.exe (next to this script, or -Darter)
   Rounds are interleaved (all tools once, then again), the target is deleted
   before every run, and every result is checked (file count and bytes; with
@@ -234,6 +235,11 @@ function Invoke-Tool([string]$Tool) {
         }
         'darterDirect' {
             & $Darter $Source $runDir --json -q --large-read direct | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "darter exit code $LASTEXITCODE" }
+            return $runDir
+        }
+        'darterPar' {
+            & $Darter $Source $runDir --json -q --large-parallel | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "darter exit code $LASTEXITCODE" }
             return $runDir
         }

@@ -36,6 +36,11 @@ param(
     [int]$PauseSeconds = 20,
     [switch]$WithD,
     [switch]$Small,
+    # Pick sets and tools yourself, or test only from Disk1 to Disk2.
+    # (comma lists work from a .bat too: -Sets G,H -Tools explorer,darter)
+    [string[]]$Sets,
+    [string[]]$Tools,
+    [switch]$SkipSameDisk,
     [string]$Darter = (Join-Path $PSScriptRoot 'darter.exe')
 )
 $ErrorActionPreference = 'Stop'
@@ -76,8 +81,15 @@ if ($Disk2 -eq $Disk1) { $Disk2 = $null }
 Write-Host "Disk1: $Disk1   Disk2: $(if ($Disk2) { $Disk2 } else { '-' })"
 if (-not (Test-Path -LiteralPath $Darter)) { throw "darter.exe not found at $Darter (use -Darter)." }
 
-$sets = if ($Small) { @('G', 'H', 'N') } else { @('G', 'F', 'M') }
-if ($WithD) { $sets += 'D' }
+function Split-List($v) { return @($v | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+if ($Sets) {
+    $Sets = Split-List $Sets
+    foreach ($x in $Sets) { if (@('D', 'F', 'G', 'H', 'M', 'N') -notcontains $x) { throw "Unknown set '$x' (use D, F, G, H, M or N)." } }
+}
+if ($Tools) { $Tools = Split-List $Tools }
+$setList = if ($Sets) { @($Sets) } elseif ($Small) { @('G', 'H', 'N') } else { @('G', 'F', 'M') }
+if ($WithD -and $setList -notcontains 'D') { $setList += 'D' }
+if ($SkipSameDisk -and -not $Disk2) { throw "-SkipSameDisk needs a second disk." }
 $root = "$Disk1\darter-bench"
 $log = Join-Path $here 'darter-large-results.txt'
 
@@ -85,12 +97,16 @@ function Free-GB([string]$Drive) {
     $d = Get-PSDrive -Name $Drive.TrimEnd(':') -ErrorAction SilentlyContinue
     if ($d) { return [Math]::Round($d.Free / 1GB, 1) } else { return -1 }
 }
-$need1 = if ($Small) { 13 } else { 29 }
-$need2 = if ($Small) { 5 } else { 10 }
-if ($WithD) { $need1 += 10; $need2 = 10 }
+# Size of each set in GB. Disk1 holds the sets plus (same disk) a copy of
+# the biggest one; Disk2 holds a copy of the biggest one.
+$setGB = @{ D = 10; F = 10; G = 4; H = 3; M = 4.6; N = 1.7 }
+$biggest = ($setList | ForEach-Object { $setGB[$_] } | Measure-Object -Maximum).Maximum
+$need1 = ($setList | ForEach-Object { $setGB[$_] } | Measure-Object -Sum).Sum + 0.5
+if (-not $SkipSameDisk) { $need1 += $biggest }
+$need2 = $biggest + 0.5
 # Sets that already exist need no new space.
 $have = 0
-foreach ($s in $sets) {
+foreach ($s in $setList) {
     $p = Join-Path $root $s
     if (Test-Path -LiteralPath $p) {
         $have += [Math]::Round(((Get-ChildItem -LiteralPath $p -Recurse -File | Measure-Object Length -Sum).Sum) / 1GB, 1)
@@ -105,7 +121,7 @@ if ($Disk2) {
     if ($free2 -lt $need2) { throw "Not enough free space on $Disk2. / $Disk2 uzerinde yeterli bos yer yok." }
 }
 
-& (Join-Path $here 'gen-testsets.ps1') -Root $root -Sets $sets
+& (Join-Path $here 'gen-testsets.ps1') -Root $root -Sets $setList
 
 "Darter large-file benchmark  $(Get-Date -Format 'yyyy-MM-dd HH:mm')" | Set-Content -LiteralPath $log
 (& $Darter --version) | Add-Content -LiteralPath $log
@@ -119,21 +135,22 @@ try {
         "Drive $l disk $($disk.Number) $($disk.FriendlyName), $($pd.MediaType), $($pd.BusType)" | Add-Content -LiteralPath $log
     }
 } catch { "PC info: $($_.Exception.Message)" | Add-Content -LiteralPath $log }
-"Runs: $Runs, pause before each run: $PauseSeconds s, sets: $($sets -join ',')" | Add-Content -LiteralPath $log
+"Runs: $Runs, pause before each run: $PauseSeconds s, sets: $($setList -join ',')" | Add-Content -LiteralPath $log
 "Median_s = until the tool says done; OnDisk_s = plus flushing every copied file to disk. Test sets were just written, so they may still be in RAM." | Add-Content -LiteralPath $log
 
-$targets = @(@{ Name = 'same disk'; Path = "$Disk1\darter-bench-out" })
+$targets = @()
+if (-not $SkipSameDisk) { $targets += @{ Name = 'same disk'; Path = "$Disk1\darter-bench-out" } }
 if ($Disk2) { $targets += @{ Name = "$Disk1 -> $Disk2"; Path = "$Disk2\darter-bench-out" } }
 
 foreach ($t in $targets) {
-    foreach ($s in $sets) {
+    foreach ($s in $setList) {
         $title = "=== Set $s, $($t.Name) ==="
         Write-Host ""
         Write-Host $title
         $csv = Join-Path $here ("large-{0}-{1}.csv" -f $s, ($t.Name -replace '[^A-Za-z0-9]', ''))
-        $tools = if ($t.Name -eq 'same disk') { @('explorer', 'robocopyJ', 'darterSys', 'darterDirect', 'darter') } else { @('explorer', 'robocopyJ', 'darterSys', 'darter') }
+        $toolList = if ($Tools) { @($Tools) } elseif ($t.Name -eq 'same disk') { @('explorer', 'robocopyJ', 'darterSys', 'darterDirect', 'darter') } else { @('explorer', 'robocopyJ', 'darterSys', 'darter') }
         & (Join-Path $here 'bench.ps1') -Source "$root\$s" -Target $t.Path -Runs $Runs `
-            -Tools $tools -Flush `
+            -Tools $toolList -Flush `
             -PauseSeconds $PauseSeconds -Darter $Darter -Csv $csv
         "" | Add-Content -LiteralPath $log
         $title | Add-Content -LiteralPath $log
