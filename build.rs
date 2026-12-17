@@ -1,4 +1,5 @@
-// Puts the Darter icon and version details into darter.exe on Windows.
+// Puts the Darter icon, manifest and version details into darter.exe and
+// darterw.exe on Windows, each with its own name and description.
 use std::env;
 use std::fs;
 use std::path::PathBuf;
@@ -16,7 +17,13 @@ fn main() {
     cross_resources();
 }
 
-fn rc_text() -> String {
+/// The two programs: (binary name, description).
+const BINS: [(&str, &str); 2] = [
+    ("darter", "Darter - fast file copy"),
+    ("darterw", "Darter - copy window"),
+];
+
+fn rc_text(bin: &str, description: &str) -> String {
     let ver = env::var("CARGO_PKG_VERSION").unwrap();
     let mut parts: Vec<u16> = ver
         .split(|c: char| !c.is_ascii_digit())
@@ -49,11 +56,11 @@ BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "CompanyName", "Musa Turhan"
-      VALUE "FileDescription", "Darter - fast file copy"
+      VALUE "FileDescription", "{description}"
       VALUE "FileVersion", "{ver}"
-      VALUE "InternalName", "darter"
+      VALUE "InternalName", "{bin}"
       VALUE "LegalCopyright", "Copyright (c) Musa Turhan. MIT License."
-      VALUE "OriginalFilename", "darter.exe"
+      VALUE "OriginalFilename", "{bin}.exe"
       VALUE "ProductName", "Darter"
       VALUE "ProductVersion", "{ver}"
     END
@@ -67,27 +74,36 @@ END
     )
 }
 
-fn write_rc() -> PathBuf {
-    let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("darter.rc");
-    fs::write(&out, rc_text()).unwrap();
+fn write_rc(bin: &str, description: &str) -> PathBuf {
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join(format!("{bin}.rc"));
+    fs::write(&out, rc_text(bin, description)).unwrap();
     out
 }
 
 /// Building on Windows: embed-resource finds rc.exe or windres itself.
 #[cfg(windows)]
 fn windows_resources() {
-    let rc = write_rc();
-    embed_resource::compile(&rc, embed_resource::NONE)
-        .manifest_required()
-        .unwrap();
+    for (bin, description) in BINS {
+        let rc = write_rc(bin, description);
+        embed_resource::compile_for(&rc, [bin], embed_resource::NONE)
+            .manifest_required()
+            .unwrap();
+    }
 }
 
 /// Building for Windows from Linux or macOS with MinGW: run windres directly.
 #[cfg(not(windows))]
 fn cross_resources() {
-    let rc = write_rc();
+    for (bin, description) in BINS {
+        cross_resource(bin, description);
+    }
+}
+
+#[cfg(not(windows))]
+fn cross_resource(bin: &str, description: &str) {
+    let rc = write_rc(bin, description);
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
-    let obj = out_dir.join("darter-res.o");
+    let obj = out_dir.join(format!("{bin}-res.o"));
     let windres = env::var("WINDRES").unwrap_or_else(|_| {
         let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_else(|_| "x86_64".into());
         format!("{arch}-w64-mingw32-windres")
@@ -101,8 +117,8 @@ fn cross_resources() {
         .status();
     match status {
         Ok(s) if s.success() => {
-            println!("cargo:rustc-link-arg-bins={}", obj.display());
+            println!("cargo:rustc-link-arg-bin={bin}={}", obj.display());
         }
-        _ => println!("cargo:warning=windres not found ({windres}); darter.exe will have no icon"),
+        _ => println!("cargo:warning=windres not found ({windres}); {bin}.exe will have no icon"),
     }
 }
