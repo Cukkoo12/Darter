@@ -25,7 +25,7 @@ Darter copies a folder tree to a destination, built to be fast on folders with t
 - Installer with no admin rights needed; menu in English or Turkish
 
 ### Install
-1. Download `Darter-Setup-0.5.1.exe` from [Releases](../../releases) and run it.
+1. Download `Darter-Setup-0.6.0.exe` from [Releases](../../releases) and run it.
 2. Pick what you want: PATH entry, right-click menu, Start menu shortcut.
 3. Open a new terminal and run `darter --help`.
 
@@ -55,6 +55,8 @@ darter D:\src D:\dst --dry-run
 | `--install-menu` / `--uninstall-menu` | Add or remove the right-click menu (current user, no admin) |
 | `--menu-lang tr\|en` | Menu language (default: Windows language) |
 | `--small-limit` / `--large-limit` | Size thresholds for the copy paths (defaults: 0 on Windows, 256M) |
+| `--large-engine auto\|darter\|system` | Engine for large files (default `auto`: Darter's own where it can, else Windows') |
+| `--large-block SIZE` | Block size for Darter's large-file engine, like `16M` (default: picked from the disks) |
 
 Exit codes: `0` success, `1` some files failed (listed at the end), `2` could not start, `130` Ctrl+C. A failed file never stops the copy.
 
@@ -79,23 +81,29 @@ Set: 100,000 files × 4 KB (409.6 MB). Machine: i5-12450H, NVMe SSD, Windows 11,
 
 - On this setup Darter is about **14% faster** than robocopy /MT:8 (median of 3 runs).
 - FastCopy and TeraCopy were run once with default settings, not tuned; don't read them as a final comparison.
-- Large files, cold cache and HDDs were not measured. Results depend on hardware and antivirus settings.
+- Large files, cold cache and HDDs are not in this table yet. Results depend on hardware and antivirus settings.
+- A single large file can't go faster than the slower disk: once an SSD's fast write cache is full, its write speed drops a lot, for every tool.
 
 Measure on your own machine with the scripts in `scripts/`:
 ```powershell
 .\scripts\gen-testsets.ps1 -Root D:\darter-bench
 .\scripts\bench.ps1 -Source D:\darter-bench\A -Target D:\bench-out
 ```
-`bench.ps1` runs each tool 3 times (interleaved), checks every result and saves a CSV. Use `-Runs`, `-Verify`, and `-RamMapPath` (cold cache, run as admin) for more. If scripts are blocked: `Set-ExecutionPolicy -Scope Process Bypass`.
+Large files, same disk and to a second disk, in one command (about 19 GB on the first disk, 10 GB on the second):
+```powershell
+.\scripts\large-bench.ps1 -Disk1 C: -Disk2 D:
+```
+`bench.ps1` runs each tool 3 times (interleaved), checks every result and saves a CSV. `-PauseSeconds` waits before each run so an SSD can empty its write cache. Use `-Runs`, `-Verify`, and `-RamMapPath` (cold cache, run as admin) for more. If scripts are blocked: `Set-ExecutionPolicy -Scope Process Bypass`.
 
 ### How it works
 - **Scanner:** creates destination folders ahead of time and feeds files into a bounded queue, so copying starts before the scan ends.
-- **Workers:** small and mid files use `CopyFileExW`; files ≥ 256 MB use unbuffered `CopyFileExW` into a temp name and are renamed when done (Ctrl+C removes the partial file).
+- **Workers:** small and mid files use `CopyFileExW`. Files ≥ 256 MB go to a temp name and are renamed when done (Ctrl+C removes the partial file).
+- **Large-file engine (0.6.0):** reader threads fill big aligned blocks ahead of one writer; both files are opened unbuffered and the target's space is reserved up front. The block size follows the disks: 8 MB with reads and writes overlapping on SSD/NVMe, 64 MB with one large file at a time when both sides are on one hard disk (far fewer head jumps). Network shares, ReFS/Dev Drive (block cloning), compressed or encrypted files, and anything the engine cannot open fall back to unbuffered `CopyFileExW`.
 - **Disk detection:** fewer workers when the source or destination is an HDD.
 - Long paths (over 260 characters) are supported.
 
 ### Limitations
-- No ACLs or owner info; alternate data streams are only kept on files copied by the Windows engine.
+- No ACLs or owner info. Alternate data streams (like the "downloaded from the internet" mark) are kept on mid and large files, not on files under `--small-limit`.
 - Symbolic links and junctions are counted, not followed.
 - No folder timestamps, mirror mode or resume.
 - Network shares (SMB) are not tested.
@@ -109,7 +117,7 @@ cargo test
 ```
 Cross-compile from Linux: `rustup target add x86_64-pc-windows-gnu`, install mingw-w64, then `cargo build --release --target x86_64-pc-windows-gnu`.
 
-Installer (needs NSIS): `./installer/build-installer.sh`, or on Windows `makensis -DVERSION=0.5.1 installer\darter.nsi`.
+Installer (needs NSIS): `./installer/build-installer.sh`, or on Windows `makensis -DVERSION=0.6.0 installer\darter.nsi`.
 
 ### License
 [MIT](LICENSE)
@@ -130,7 +138,7 @@ Darter bir klasör ağacını hedefe kopyalar; binlerce küçük dosyalı klasö
 - Yönetici izni istemeyen kurulum; menü Türkçe veya İngilizce
 
 ### Kurulum
-1. [Releases](../../releases) sayfasından `Darter-Setup-0.5.1.exe`'yi indirip çalıştırın.
+1. [Releases](../../releases) sayfasından `Darter-Setup-0.6.0.exe`'yi indirip çalıştırın.
 2. İstediklerinizi seçin: PATH, sağ tık menüsü, Başlat menüsü kısayolu.
 3. Yeni bir terminal açıp `darter --help` yazın.
 
@@ -154,10 +162,15 @@ Set: 100.000 dosya × 4 KB (409,6 MB). Makine: i5-12450H, NVMe SSD, Windows 11, 
 
 - Bu kurulumda Darter, robocopy /MT:8'den yaklaşık **%14 hızlı** (3 çalıştırma medyanı: 36,11 sn ve 41,70 sn).
 - FastCopy (287,1 sn) ve TeraCopy (372,9 sn) varsayılan ayarlarla birer kez ölçüldü; kesin karşılaştırma sayılmamalı.
-- Büyük dosyalar, soğuk önbellek ve HDD ölçülmedi. Sonuçlar donanıma ve antivirüs ayarlarına göre değişir; `scripts/bench.ps1` ile kendi makinenizde ölçebilirsiniz.
+- Büyük dosyalar, soğuk önbellek ve HDD bu tabloda henüz yok. Sonuçlar donanıma ve antivirüs ayarlarına göre değişir; `scripts/bench.ps1` ile kendi makinenizde ölçebilirsiniz.
+- Tek büyük dosya yavaş diskten hızlı gidemez: SSD'nin hızlı yazma önbelleği dolunca yazma hızı her araçta belirgin düşer.
+- Büyük dosya testi, aynı diskte ve ikinci diske, tek komutla: `.\scripts\large-bench.ps1 -Disk1 C: -Disk2 D:`
+
+### Büyük dosyalar (0.6.0)
+256 MB ve üstü dosyalar Darter'ın kendi motoruyla kopyalanır: okuyan iş parçacıkları büyük, hizalı blokları önden okur, tek yazıcı sırayla yazar; iki dosya da önbelleksiz açılır ve hedefin yeri baştan ayrılır. Blok boyu diske göre seçilir: SSD/NVMe'de 8 MB ve okuma-yazma üst üste; iki taraf aynı sabit diskteyse 64 MB ve bir seferde tek büyük dosya. Ağ paylaşımı, ReFS/Dev Drive, sıkıştırılmış ya da şifreli dosyalar Windows'un motoruna bırakılır. Seçmek için: `--large-engine auto|darter|system`, `--large-block 16M`.
 
 ### Sınırlar
-- ACL ve sahip bilgisi taşınmaz; sembolik bağlantılar izlenmez, sadece sayılır.
+- ACL ve sahip bilgisi taşınmaz; sembolik bağlantılar izlenmez, sadece sayılır. Ek veri akışları (ör. "internetten indirildi" işareti) orta ve büyük dosyalarda korunur.
 - Klasör zaman damgaları, ayna modu ve kaldığı yerden devam yok.
 - Ağ paylaşımları (SMB) test edilmedi.
 

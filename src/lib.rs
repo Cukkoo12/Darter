@@ -1,5 +1,6 @@
 //! Darter: fast parallel file copy.
 
+pub mod bigcopy;
 pub mod closer;
 pub mod copy;
 pub mod disk;
@@ -11,4 +12,4 @@ pub mod shell;
 pub mod verify;
 pub mod walk;
 
-pub use engine::{run, Conflict, ConflictAsk, ConflictHook, Mode, Options, Summary};
+pub use engine::{run, Conflict, ConflictAsk, ConflictHook, LargeEngine, Mode, Options, Summary};

@@ -71,6 +71,12 @@ pub fn print_text(s: &Summary) {
     if s.symlinks_skipped > 0 {
         extra.push(format!("{} links not followed", s.symlinks_skipped));
     }
+    if s.large_darter + s.large_system > 0 {
+        extra.push(format!(
+            "large files: {} Darter engine, {} system engine",
+            s.large_darter, s.large_system
+        ));
+    }
     if s.verified > 0 {
         extra.push(format!("{} files verified", s.verified));
     }
@@ -112,6 +118,8 @@ pub fn to_json(s: &Summary) -> serde_json::Value {
         "disks": [format!("{:?}", s.disks.0), format!("{:?}", s.disks.1)],
         "verified": s.verified,
         "cancelled": s.cancelled,
+        "large_darter": s.large_darter,
+        "large_system": s.large_system,
         "errors": s.errors.len(),
         "error_list": s.errors.iter().map(|e| serde_json::json!({
             "path": e.path.display().to_string(),

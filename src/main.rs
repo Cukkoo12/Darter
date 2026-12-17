@@ -1,5 +1,5 @@
 use clap::Parser;
-use darter::{paths::parse_size, report, shell, Mode, Options};
+use darter::{paths::parse_size, report, shell, LargeEngine, Mode, Options};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -63,6 +63,16 @@ struct Cli {
     /// Files from this size use the unbuffered path
     #[arg(long, default_value = "256M", value_parser = parse_size)]
     large_limit: u64,
+    /// Engine for large files: auto (Darter's where it can), darter, or system (Windows CopyFileEx)
+    #[arg(long, default_value = "auto", value_name = "ENGINE", value_parser = parse_engine)]
+    large_engine: LargeEngine,
+    /// Block size for Darter's large-file engine, like 8M (default: picked from the disks)
+    #[arg(long, value_name = "SIZE", value_parser = parse_size)]
+    large_block: Option<u64>,
+}
+
+fn parse_engine(s: &str) -> Result<LargeEngine, String> {
+    LargeEngine::parse(s).ok_or_else(|| format!("unknown engine '{s}' (use auto, darter or system)"))
 }
 
 fn parse_lang(s: &str) -> Result<shell::MenuLang, String> {
@@ -141,6 +151,8 @@ fn make_opts(cli: &Cli, src: PathBuf, dst: PathBuf) -> Options {
     opts.wait = Duration::from_secs_f64(cli.wait.max(0.0));
     opts.small_limit = cli.small_limit;
     opts.large_limit = cli.large_limit.max(cli.small_limit + 1);
+    opts.large_engine = cli.large_engine;
+    opts.large_block = cli.large_block;
     opts.progress = !cli.quiet && std::io::stderr().is_terminal();
     opts.list = !cli.json;
     opts

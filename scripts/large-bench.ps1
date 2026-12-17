@@ -1,0 +1,105 @@
+<#
+.SYNOPSIS
+  Large-file benchmark in one command: makes the test sets, then compares
+  Explorer, robocopy and Darter on the same disk and to a second disk.
+  Buyuk dosya testi tek komutla: test setlerini yapar, sonra Gezgin, robocopy
+  ve Darter'i ayni diskte ve ikinci diske karsilastirir.
+
+.DESCRIPTION
+  Sets (made on -Disk1 under darter-bench, kept for later runs):
+    G  1 x 4 GB    fits in most SSD write caches
+    F  10 x 1 GB
+    M  mixed game-like folder, about 4.5 GB
+    D  1 x 10 GB   only with -WithD
+  Needs about 19 GB free on Disk1 (29 GB with -WithD) plus 10 GB on Disk2.
+  Tools: explorer (Windows Explorer's engine), robocopyJ (robocopy /J),
+  darterSys (Darter with Windows' large-file engine), darter (Darter 0.6.0).
+  It writes about 450 GB in total and takes roughly an hour.
+  Every run waits -PauseSeconds first, so the SSD can empty its fast cache;
+  otherwise the tool that runs later is punished for the one before it.
+  Results: a table per test, and everything in darter-large-results.txt
+  next to this script (send that file back).
+
+.EXAMPLE
+  .\large-bench.ps1                         (asks for the disks)
+  .\large-bench.ps1 -Disk1 C: -Disk2 D:
+  .\large-bench.ps1 -Disk1 C: -Disk2 D: -Runs 5 -PauseSeconds 60 -WithD
+#>
+param(
+    [string]$Disk1,
+    [string]$Disk2,
+    [int]$Runs = 3,
+    [int]$PauseSeconds = 20,
+    [switch]$WithD,
+    [string]$Darter = (Join-Path $PSScriptRoot 'darter.exe')
+)
+$ErrorActionPreference = 'Stop'
+$here = $PSScriptRoot
+function Fix-Drive([string]$d) {
+    $d = $d.Trim().TrimEnd('\')
+    if ($d -match '^[A-Za-z]$') { $d += ':' }
+    return $d.ToUpperInvariant()
+}
+if (-not $Disk1) {
+    Write-Host "Drives / Suruculer:"
+    Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Free -gt 0 } | ForEach-Object {
+        Write-Host ("  {0}:  {1:N1} GB free / bos" -f $_.Name, ($_.Free / 1GB))
+    }
+    $Disk1 = Read-Host "First disk (test files are made here), e.g. C / Birinci disk, or. C"
+    $Disk2 = Read-Host "Second disk for disk-to-disk copy, empty to skip / Ikinci disk, bos birakirsan atlanir"
+}
+$Disk1 = Fix-Drive $Disk1
+if ($Disk2) { $Disk2 = Fix-Drive $Disk2 }
+if ($Disk2 -eq $Disk1) { $Disk2 = $null }
+if (-not (Test-Path -LiteralPath $Darter)) { throw "darter.exe not found at $Darter (use -Darter)." }
+
+$sets = @('G', 'F', 'M')
+if ($WithD) { $sets += 'D' }
+$root = "$Disk1\darter-bench"
+$log = Join-Path $here 'darter-large-results.txt'
+
+function Free-GB([string]$Drive) {
+    $d = Get-PSDrive -Name $Drive.TrimEnd(':') -ErrorAction SilentlyContinue
+    if ($d) { return [Math]::Round($d.Free / 1GB, 1) } else { return -1 }
+}
+$need1 = if ($WithD) { 29 } else { 19 }
+Write-Host ("{0} free: {1} GB (needs about {2} GB)" -f $Disk1, (Free-GB $Disk1), $need1)
+if ($Disk2) { Write-Host ("{0} free: {1} GB (needs about 10 GB)" -f $Disk2, (Free-GB $Disk2)) }
+
+& (Join-Path $here 'gen-testsets.ps1') -Root $root -Sets $sets
+
+"Darter large-file benchmark  $(Get-Date -Format 'yyyy-MM-dd HH:mm')" | Set-Content -LiteralPath $log
+(& $Darter --version) | Add-Content -LiteralPath $log
+try {
+    $os = Get-CimInstance Win32_OperatingSystem
+    $cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
+    "PC: $cpu, $([Math]::Round($os.TotalVisibleMemorySize / 1MB, 1)) GB RAM, $($os.Caption) $($os.Version)" | Add-Content -LiteralPath $log
+    foreach ($l in @($Disk1, $Disk2) | Where-Object { $_ }) {
+        $disk = Get-Partition -DriveLetter $l.TrimEnd(':') | Get-Disk
+        $pd = Get-PhysicalDisk | Where-Object { $_.DeviceId -eq "$($disk.Number)" }
+        "Drive $l disk $($disk.Number) $($disk.FriendlyName), $($pd.MediaType), $($pd.BusType)" | Add-Content -LiteralPath $log
+    }
+} catch { "PC info: $($_.Exception.Message)" | Add-Content -LiteralPath $log }
+"Runs: $Runs, pause before each run: $PauseSeconds s" | Add-Content -LiteralPath $log
+
+$targets = @(@{ Name = 'same disk'; Path = "$Disk1\darter-bench-out" })
+if ($Disk2) { $targets += @{ Name = "$Disk1 -> $Disk2"; Path = "$Disk2\darter-bench-out" } }
+
+foreach ($t in $targets) {
+    foreach ($s in $sets) {
+        $title = "=== Set $s, $($t.Name) ==="
+        Write-Host ""
+        Write-Host $title
+        $csv = Join-Path $here ("large-{0}-{1}.csv" -f $s, ($t.Name -replace '[^A-Za-z0-9]', ''))
+        & (Join-Path $here 'bench.ps1') -Source "$root\$s" -Target $t.Path -Runs $Runs `
+            -Tools explorer, robocopyJ, darterSys, darter `
+            -PauseSeconds $PauseSeconds -Darter $Darter -Csv $csv
+        "" | Add-Content -LiteralPath $log
+        $title | Add-Content -LiteralPath $log
+        Import-Csv -LiteralPath $csv | Format-Table -AutoSize | Out-String -Width 200 | Add-Content -LiteralPath $log
+    }
+}
+
+Write-Host ""
+Write-Host "All results: $log"
+Write-Host "Test sets stay in $root for the next run (delete the folder to free the space)."

@@ -1,5 +1,6 @@
 //! Pipeline: scanner -> job queue -> copy workers.
 
+use crate::bigcopy::{Engine, Plan};
 use crate::{copy, disk, verify, walk};
 use anyhow::{bail, Context, Result};
 use crossbeam_channel::bounded;
@@ -31,6 +32,10 @@ pub struct Options {
     pub wait: Duration,
     pub small_limit: u64,
     pub large_limit: u64,
+    /// Which engine copies files from `large_limit` up.
+    pub large_engine: LargeEngine,
+    /// Block size for Darter's large-file engine (None = picked from the disks).
+    pub large_block: Option<u64>,
     pub progress: bool,
     /// Print each file in dry-run mode.
     pub list: bool,
@@ -40,6 +45,28 @@ pub struct Options {
     /// Asked when a file with the same name is already in the destination.
     /// When None, the file is overwritten (command-line behaviour).
     pub on_conflict: Option<ConflictHook>,
+}
+
+/// Engine choice for large files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LargeEngine {
+    /// Darter's engine where it can be used, else the system engine.
+    Auto,
+    /// Darter's engine (still falls back to the system engine on errors).
+    Darter,
+    /// Always the system engine (CopyFileExW, unbuffered).
+    System,
+}
+
+impl LargeEngine {
+    pub fn parse(s: &str) -> Option<LargeEngine> {
+        match s.to_ascii_lowercase().as_str() {
+            "auto" => Some(LargeEngine::Auto),
+            "darter" => Some(LargeEngine::Darter),
+            "system" | "windows" => Some(LargeEngine::System),
+            _ => None,
+        }
+    }
 }
 
 /// What to do with a file whose name is already taken in the destination.
@@ -80,6 +107,8 @@ impl Options {
             wait: Duration::from_secs(1),
             small_limit: 1 << 20,
             large_limit: 256 << 20,
+            large_engine: LargeEngine::Auto,
+            large_block: None,
             progress: false,
             list: false,
             stats: None,
@@ -104,6 +133,9 @@ pub struct Stats {
     pub symlinks: AtomicU64,
     pub dirs: AtomicU64,
     pub errors: AtomicU64,
+    /// Large files copied by Darter's engine / by the system engine.
+    pub large_darter: AtomicU64,
+    pub large_system: AtomicU64,
     /// The file a worker started last (for a progress window).
     pub current: Mutex<PathBuf>,
 }
@@ -122,6 +154,10 @@ pub struct Shared {
     pub dst_root: PathBuf,
     /// The destination root did not exist before this run.
     pub dst_fresh: bool,
+    /// How large files are copied.
+    pub large: Plan,
+    /// Held while a large file is copied when `large.one_at_a_time`.
+    pub large_gate: Mutex<()>,
     pub stats: Arc<Stats>,
     pub stop: Arc<AtomicBool>,
     errors: Mutex<Vec<ErrorItem>>,
@@ -130,6 +166,23 @@ pub struct Shared {
 }
 
 impl Shared {
+    #[cfg(test)]
+    pub fn for_test(large: Plan) -> Shared {
+        Shared {
+            opts: Options::new("a", "b"),
+            src_root: PathBuf::new(),
+            dst_root: PathBuf::new(),
+            dst_fresh: true,
+            large,
+            large_gate: Mutex::new(()),
+            stats: Arc::default(),
+            stop: Arc::default(),
+            errors: Mutex::new(Vec::new()),
+            copied: Mutex::new(Vec::new()),
+            out_lock: Mutex::new(()),
+        }
+    }
+
     pub fn error(&self, path: &Path, message: impl Into<String>) {
         self.stats.errors.fetch_add(1, Ordering::Relaxed);
         self.errors.lock().unwrap().push(ErrorItem {
@@ -156,6 +209,8 @@ pub struct Summary {
     pub disks: (disk::DiskKind, disk::DiskKind),
     pub verified: u64,
     pub cancelled: bool,
+    pub large_darter: u64,
+    pub large_system: u64,
 }
 
 impl Summary {
@@ -216,11 +271,15 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>) -> Result<Summary> {
         bail!("destination {} does not exist", dst.display());
     }
 
+    let large = large_plan(&opts, &src, &dst, ks, kd);
+
     let sh = Arc::new(Shared {
         opts: opts.clone(),
         src_root: src.clone(),
         dst_root: dst.clone(),
         dst_fresh,
+        large,
+        large_gate: Mutex::new(()),
         stats: opts.stats.clone().unwrap_or_default(),
         stop,
         errors: Mutex::new(Vec::new()),
@@ -295,7 +354,31 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>) -> Result<Summary> {
         disks: (ks, kd),
         verified,
         cancelled: sh.stopped(),
+        large_darter: s.large_darter.load(Ordering::Relaxed),
+        large_system: s.large_system.load(Ordering::Relaxed),
     })
+}
+
+/// Picks the large-file engine and its block size for this run.
+fn large_plan(opts: &Options, src: &Path, dst: &Path, ks: disk::DiskKind, kd: disk::DiskKind) -> Plan {
+    let hdd = ks == disk::DiskKind::Hdd || kd == disk::DiskKind::Hdd;
+    let mut plan = Plan::for_disks(hdd, disk::same_disk(src, dst));
+    if let Some(b) = opts.large_block {
+        plan = plan.with_block(b);
+    }
+    plan.engine = match opts.large_engine {
+        LargeEngine::System => Engine::System,
+        LargeEngine::Darter => Engine::Darter,
+        LargeEngine::Auto => {
+            let dst_vol = if dst.exists() { dst } else { dst.parent().unwrap_or(dst) };
+            if disk::plain_local_volume(src) && disk::plain_local_volume(dst_vol) {
+                Engine::Darter
+            } else {
+                Engine::System
+            }
+        }
+    };
+    plan
 }
 
 fn verify_all(sh: &Arc<Shared>, workers: usize) -> u64 {

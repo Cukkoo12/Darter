@@ -9,6 +9,8 @@
     robocopy8   robocopy /E /MT:8
     robocopy32  robocopy /E /MT:32
     robocopyJ   robocopy /E /J (unbuffered; added automatically if a file >= 256 MB exists)
+    darterSys   darter.exe --large-engine system: Darter, but large files go through
+                Windows' own engine (added automatically if a file >= 256 MB exists)
     fastcopy    FastCopy, if installed (or -FastCopyPath)
     teracopy    TeraCopy, if installed (or -TeraCopyPath). Close TeraCopy before you start.
     darter      darter.exe (next to this script, or -Darter)
@@ -23,6 +25,7 @@
   .\bench.ps1 -Source D:\darter-bench\A -Target D:\bench-out
   .\bench.ps1 -Source D:\darter-bench\A -Target E:\bench-out -Runs 5 -Verify
   .\bench.ps1 -Source D:\darter-bench\D -Target D:\bench-out -Tools robocopyJ,darter
+  .\bench.ps1 -Source C:\darter-bench\G -Target D:\bench-out -Tools explorer,robocopyJ,darterSys,darter -PauseSeconds 30
   .\bench.ps1 -Source D:\darter-bench\A -Target D:\bench-out -RamMapPath C:\Tools\RAMMap64.exe   # cold cache, run as admin
 #>
 param(
@@ -35,6 +38,8 @@ param(
     [string]$TeraCopyPath,
     [string]$RamMapPath,
     [switch]$Verify,
+    # Seconds to wait before each run, so an SSD can empty its fast write cache.
+    [int]$PauseSeconds = 0,
     [string]$Csv
 )
 $ErrorActionPreference = 'Stop'
@@ -80,6 +85,7 @@ foreach ($f in [System.IO.Directory]::EnumerateFiles($Source, '*', [System.IO.Se
     if ($len -gt $maxFile) { $maxFile = $len }
 }
 if ($maxFile -ge 256MB -and $Tools -notcontains 'robocopyJ') { $Tools += 'robocopyJ' }
+if ($maxFile -ge 256MB -and $Tools -contains 'darter' -and $Tools -notcontains 'darterSys') { $Tools += 'darterSys' }
 
 $active = @()
 foreach ($t in $Tools) {
@@ -197,7 +203,16 @@ function Invoke-Tool([string]$Tool) {
             return (Join-Path $runDir $name)
         }
         'darter' {
-            & $Darter $Source $runDir --json -q | Out-Null
+            $j = & $Darter $Source $runDir --json -q | Out-String
+            if ($LASTEXITCODE -ne 0) { throw "darter exit code $LASTEXITCODE" }
+            try {
+                $o = $j | ConvertFrom-Json
+                if ($o.large_system -gt 0) { $script:toolNote = "$($o.large_system) large files on system engine" }
+            } catch { }
+            return $runDir
+        }
+        'darterSys' {
+            & $Darter $Source $runDir --json -q --large-engine system | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "darter exit code $LASTEXITCODE" }
             return $runDir
         }
@@ -234,7 +249,7 @@ try {
 Write-Host ("Source  : {0}  ({1:N0} files, {2:N1} MB)" -f $Source, $srcFiles, ($srcBytes / 1e6))
 Write-Host "Target  : $Target"
 Write-Host ("Cache   : {0}" -f $(if ($RamMapPath) { 'cold (RAMMap -Et before each run)' } else { 'warm (no cache flush)' }))
-Write-Host "Tools   : $($active -join ', ')   Runs: $Runs"
+Write-Host "Tools   : $($active -join ', ')   Runs: $Runs   Pause: $PauseSeconds s"
 Write-Host ""
 
 # ---------- run ----------
@@ -246,6 +261,8 @@ for ($r = 1; $r -le $Runs; $r++) {
     foreach ($t in $active) {
         Clear-Run
         if ($RamMapPath) { & $RamMapPath -accepteula -Et | Out-Null; Start-Sleep -Milliseconds 500 }
+        if ($PauseSeconds -gt 0) { Start-Sleep -Seconds $PauseSeconds }
+        $script:toolNote = $null
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         try {
             $out = Invoke-Tool $t
@@ -257,6 +274,7 @@ for ($r = 1; $r -le $Runs; $r++) {
         }
         $sec = $sw.Elapsed.TotalSeconds
         $times[$t].Add($sec)
+        if ($check -eq 'OK' -and $script:toolNote) { $check = "OK ($($script:toolNote))" }
         if ($check -ne 'OK') { $status[$t] = $check }
         Write-Host ("Run {0}/{1}  {2,-11} {3,8:N2} s  {4}" -f $r, $Runs, $t, $sec, $check)
     }

@@ -297,3 +297,34 @@ fn long_paths() {
     );
     assert_eq!(json(&out)["files"], 3);
 }
+
+#[test]
+fn large_engine_copies_exact_bytes_and_times() {
+    use darter::{LargeEngine, Options};
+    use std::sync::{atomic::AtomicBool, Arc};
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    std::fs::create_dir_all(src.join("sub")).unwrap();
+    let sizes = [1usize, 4095, 4096, 4097, (3 << 20) + 17, 9 << 20];
+    for (i, &n) in sizes.iter().enumerate() {
+        let data: Vec<u8> = (0..n).map(|j| (j * 31 + i * 7) as u8).collect();
+        std::fs::write(src.join("sub").join(format!("f{i}.bin")), data).unwrap();
+    }
+    let dst = dir.path().join("dst");
+    let mut o = Options::new(&src, &dst);
+    o.small_limit = 0;
+    o.large_limit = 1;
+    o.large_engine = LargeEngine::Darter;
+    o.large_block = Some(1 << 20);
+    let s = darter::run(o, Arc::new(AtomicBool::new(false))).unwrap();
+    assert!(s.errors.is_empty(), "{:?}", s.errors);
+    assert_eq!(s.large_darter, sizes.len() as u64);
+    for i in 0..sizes.len() {
+        let a = src.join("sub").join(format!("f{i}.bin"));
+        let b = dst.join("sub").join(format!("f{i}.bin"));
+        assert_eq!(std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
+        let (ma, mb) = (std::fs::metadata(&a).unwrap(), std::fs::metadata(&b).unwrap());
+        assert_eq!(ma.modified().unwrap(), mb.modified().unwrap());
+        assert!(!dst.join("sub").join(format!(".f{i}.bin.darter-tmp")).exists());
+    }
+}

@@ -1,6 +1,9 @@
 //! Copy workers and the three copy paths (small, mid, large).
 
 use crate::closer;
+use crate::bigcopy;
+#[cfg(windows)]
+use crate::bigcopy::Engine;
 use crate::engine::{Conflict, Job, Mode, Shared};
 use crate::{meta, paths, verify};
 use crossbeam_channel::Receiver;
@@ -244,9 +247,14 @@ fn temp_path(dst: &Path) -> PathBuf {
     dst.with_file_name(format!(".{name}.darter-tmp"))
 }
 
-/// Large file: unbuffered copy into a temp name, then rename.
+/// Large file: copied into a temp name, then renamed.
 /// Ctrl+C cancels it and the temp file is deleted.
 fn copy_large(sh: &Shared, job: &Job) -> io::Result<u64> {
+    // On a hard disk two large files at once only make the heads jump.
+    let _gate = sh
+        .large
+        .one_at_a_time
+        .then(|| sh.large_gate.lock().unwrap_or_else(|e| e.into_inner()));
     let tmp = temp_path(&job.dst);
     let mut added = 0u64;
     let res = large_inner(sh, job, &tmp, &mut added);
@@ -257,9 +265,44 @@ fn copy_large(sh: &Shared, job: &Job) -> io::Result<u64> {
     res
 }
 
+/// Darter's engine: data, then named streams (Windows), then times and attributes.
+fn darter_engine(sh: &Shared, job: &Job, tmp: &Path, added: &mut u64) -> io::Result<()> {
+    let len = job.meta.len();
+    let readers = sh.large.readers.clamp(1, 8);
+    let inputs = (0..readers)
+        .map(|_| bigcopy::open_read(&job.src))
+        .collect::<io::Result<Vec<_>>>()?;
+    let out = bigcopy::create_write(tmp, len)?;
+    bigcopy::pipeline(sh, &inputs, &out, len, &sh.large, added)?;
+    drop(inputs);
+    out.set_len(len)?;
+    #[cfg(windows)]
+    bigcopy::win::copy_streams(&job.src, tmp)?;
+    meta::apply(&out, &job.meta)?;
+    Ok(())
+}
+
 #[cfg(windows)]
 fn large_inner(sh: &Shared, job: &Job, tmp: &Path, added: &mut u64) -> io::Result<u64> {
     use windows_sys::Win32::System::WindowsProgramming::COPY_FILE_NO_BUFFERING;
+    if sh.large.engine == Engine::Darter && darter_can_do(job) {
+        match darter_engine(sh, job, tmp, added) {
+            Ok(()) => {
+                meta::clear_blocking_attrs(&job.dst);
+                fs::rename(tmp, &job.dst)?;
+                sh.stats.large_darter.fetch_add(1, Ordering::Relaxed);
+                return Ok(job.meta.len());
+            }
+            Err(e) if sh.stopped() => return Err(e),
+            Err(_) => {
+                // Something this engine cannot do here: start over with the system engine.
+                sh.stats.live.fetch_sub(*added, Ordering::Relaxed);
+                *added = 0;
+                meta::clear_blocking_attrs(tmp);
+                let _ = fs::remove_file(tmp);
+            }
+        }
+    }
     let ctx = win::Progress {
         sh,
         added: std::cell::Cell::new(0),
@@ -269,32 +312,40 @@ fn large_inner(sh: &Shared, job: &Job, tmp: &Path, added: &mut u64) -> io::Resul
     r?;
     meta::clear_blocking_attrs(&job.dst);
     fs::rename(tmp, &job.dst)?;
+    sh.stats.large_system.fetch_add(1, Ordering::Relaxed);
     Ok(job.meta.len())
+}
+
+/// Compressed, encrypted, sparse and offline files (or a compressed or
+/// encrypted target folder) stay with the system engine.
+#[cfg(windows)]
+fn darter_can_do(job: &Job) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_OFFLINE,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE,
+    };
+    let special = FILE_ATTRIBUTE_COMPRESSED
+        | FILE_ATTRIBUTE_ENCRYPTED
+        | FILE_ATTRIBUTE_SPARSE_FILE
+        | FILE_ATTRIBUTE_OFFLINE
+        | FILE_ATTRIBUTE_REPARSE_POINT;
+    if job.meta.file_attributes() & special != 0 {
+        return false;
+    }
+    let folder = job.dst.parent().and_then(|p| fs::metadata(p).ok());
+    match folder {
+        Some(m) => m.file_attributes() & (FILE_ATTRIBUTE_COMPRESSED | FILE_ATTRIBUTE_ENCRYPTED) == 0,
+        None => true,
+    }
 }
 
 #[cfg(not(windows))]
 fn large_inner(sh: &Shared, job: &Job, tmp: &Path, added: &mut u64) -> io::Result<u64> {
-    let mut r = File::open(&job.src)?;
-    let mut w = File::create(tmp)?;
-    let mut buf = vec![0u8; 4 << 20];
-    let mut total = 0u64;
-    loop {
-        if sh.stopped() {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
-        }
-        let n = r.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        w.write_all(&buf[..n])?;
-        total += n as u64;
-        *added += n as u64;
-        sh.stats.live.fetch_add(n as u64, Ordering::Relaxed);
-    }
-    meta::apply(&w, &job.meta)?;
-    drop(w);
+    darter_engine(sh, job, tmp, added)?;
     fs::rename(tmp, &job.dst)?;
-    Ok(total)
+    sh.stats.large_darter.fetch_add(1, Ordering::Relaxed);
+    Ok(job.meta.len())
 }
 
 #[cfg(windows)]
