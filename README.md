@@ -69,6 +69,8 @@ On Windows 11 the entry is under **Show more options**. **Hold Shift while you r
 
 **Phones (0.6.4):** to paste onto an Android phone connected by USB (set to File transfer), right-click a folder on the phone, its storage (e.g. Internal storage), or the open folder in Explorer's left pane, and pick **Paste into this folder with Darter**. Windows does not show the menu on empty space inside a phone folder. Darter copies over MTP itself; in a test with 246 files (295 MB) it took 12.6 s, Explorer 58.1 s. When a file with the same name is already on the phone, it asks: replace, skip, or keep both. On replace, the new file is uploaded completely before the old one is deleted.
 
+The other way works too: select files or folders in a phone folder, press Ctrl+C, then on the PC right-click empty space inside a folder and pick **Paste with Darter** (or right-click the folder or drive itself and pick **Paste into this folder with Darter**). Darter pulls them from the phone, keeps the phone's file dates, and asks the same replace, skip or keep both question when a file is already there.
+
 Files cut with Ctrl+X are copied too; the source is not deleted. The command-line `darter` never asks about conflicts: it overwrites, or skips unchanged files with `--update`.
 
 ### Benchmarks
@@ -162,6 +164,8 @@ Explorer'da dosya ya da klasörleri Ctrl+C ile kopyalayın, hedef klasörde boş
 Windows 11'de giriş **Daha fazla seçenek göster** altındadır. **Shift'e basılı tutup sağ tıklarsanız** tam menü doğrudan açılır.
 
 **Telefon (0.6.4):** USB ile bağlı (Dosya aktarımı seçili) bir Android telefona yapıştırmak için telefondaki bir klasöre, depolamaya (örneğin Dahili depolama) ya da Gezgin'in sol bölmesinde açık olan klasöre sağ tıklayıp **Darter ile bu klasöre yapıştır**'ı seçin. Windows, telefon klasörünün içinde boş yerde bu menüyü göstermiyor. Darter telefona MTP ile kendisi kopyalar; 246 dosyalık (295 MB) bir testte 12,6 sn sürdü, Gezgin'de 58,1 sn. Telefonda aynı adlı dosya varsa sorar: değiştir, atla ya da ikisini de tut. Değiştir'de yeni dosya tamamen gönderilmeden eskisi silinmez.
+
+Tersi de çalışır: telefondaki bir klasörde dosya ya da klasörleri seçip Ctrl+C yapın, sonra bilgisayarda bir klasörün içinde boş bir yere sağ tıklayıp **Darter ile yapıştır**'ı seçin (ya da klasörün veya sürücünün kendisine sağ tıklayıp **Darter ile bu klasöre yapıştır**'ı). Darter onları telefondan çeker, dosyaların telefondaki tarihlerini korur ve aynı adlı dosya varsa yine değiştir, atla ya da ikisini de tut diye sorar.
 
 ### Ölçümler
 Set: 100.000 dosya × 4 KB (409,6 MB). Makine: i5-12450H, NVMe SSD, Windows 11, sıcak önbellek. Tablo yukarıdaki İngilizce bölümde.

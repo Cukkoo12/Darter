@@ -1,4 +1,5 @@
-//! Paste onto a phone (or another MTP device) from the right-click menu.
+//! Paste onto a phone (or another MTP device) from the right-click menu, and paste files
+//! copied on a phone into a folder on the PC.
 //!
 //! Explorer shows a phone's folders, but they are not real folders on a drive, so the normal
 //! copy engine cannot write there. This module copies over MTP (on Windows through WPD, the
@@ -12,6 +13,7 @@ use crate::engine::{Conflict, ErrorAsk, ErrorItem, OnError, Stats};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::SystemTime;
 
 /// One file or folder on the phone.
 #[derive(Debug, Clone)]
@@ -20,6 +22,8 @@ pub struct Entry<H> {
     pub name: String,
     pub folder: bool,
     pub size: u64,
+    /// When the phone says it was last changed (files only, when known).
+    pub modified: Option<SystemTime>,
 }
 
 /// What the copy needs from a phone. `None` as a parent means the storage root.
@@ -38,6 +42,9 @@ pub trait PhoneFs {
         stop: &AtomicBool,
         progress: &AtomicU64,
     ) -> io::Result<Self::Handle>;
+    /// Downloads a file into `dst` (created or replaced); keeps `progress` at the bytes received.
+    /// Stops with `ErrorKind::Interrupted` when `stop` is set.
+    fn download(&self, h: Self::Handle, dst: &Path, stop: &AtomicBool, progress: &AtomicU64) -> io::Result<()>;
     fn delete(&self, h: Self::Handle) -> io::Result<()>;
     /// Renames in place; `Err(Unsupported)` when the device cannot.
     fn rename(&self, h: Self::Handle, name: &str) -> io::Result<()>;
@@ -205,6 +212,7 @@ impl<'a, F: PhoneFs> PhoneCopy<'a, F> {
                     name: name.to_string(),
                     folder: true,
                     size: 0,
+                    modified: None,
                 });
                 (h, Vec::new())
             }
@@ -305,11 +313,230 @@ impl<'a, F: PhoneFs> PhoneCopy<'a, F> {
             name,
             folder: false,
             size,
+            modified: None,
         });
         self.sum.files += 1;
         self.sum.bytes += size;
         self.stats.files.fetch_add(1, Ordering::Relaxed);
         self.stats.bytes.fetch_add(size, Ordering::Relaxed);
+    }
+}
+
+// ---------- from the phone to the PC ----------
+
+/// Decides a name clash on the PC when pasting from a phone; may block while a dialog is open.
+pub trait PullConflictAsk: Send + Sync {
+    /// `dst`: the file already in the folder; `src_size`, `src_modified`: the file on the phone.
+    fn ask(&self, dst: &Path, src_size: u64, src_modified: Option<SystemTime>, dst_meta: &std::fs::Metadata) -> Conflict;
+}
+
+/// One thing to copy from the phone: where it goes, below the destination folder.
+struct PullItem<H> {
+    entry: Entry<H>,
+    rel: PathBuf,
+}
+
+pub struct PhonePull<'a, F: PhoneFs> {
+    pub fs: &'a F,
+    pub stats: &'a Stats,
+    pub stop: &'a AtomicBool,
+    pub on_conflict: Option<&'a dyn PullConflictAsk>,
+    pub on_error: Option<&'a dyn ErrorAsk>,
+    /// A name clash with no `on_conflict`: what to do (the safe default is Skip).
+    pub default_conflict: Conflict,
+    sum: PhoneSummary,
+}
+
+impl<'a, F: PhoneFs> PhonePull<'a, F> {
+    pub fn new(fs: &'a F, stats: &'a Stats, stop: &'a AtomicBool) -> Self {
+        PhonePull {
+            fs,
+            stats,
+            stop,
+            on_conflict: None,
+            on_error: None,
+            default_conflict: Conflict::Skip,
+            sum: PhoneSummary::default(),
+        }
+    }
+
+    /// Copies the phone's `items` (files or folders) into the folder `dest`. First lists every
+    /// folder once and reports the total (files, bytes) to `planned`, so a progress bar can show it.
+    pub fn run(mut self, items: &[Entry<F::Handle>], dest: &Path, planned: &dyn Fn(u64, u64)) -> PhoneSummary {
+        let mut plan = Vec::new();
+        for e in items {
+            if self.stopped() {
+                return self.finish();
+            }
+            self.plan(e.clone(), PathBuf::from(&e.name), dest, &mut plan);
+        }
+        let files = plan.iter().filter(|p| !p.entry.folder).count() as u64;
+        let bytes = plan.iter().filter(|p| !p.entry.folder).map(|p| p.entry.size).sum();
+        planned(files, bytes);
+
+        // A folder that could not be made: everything inside it is left out.
+        let mut failed: Vec<PathBuf> = Vec::new();
+        for item in plan {
+            if self.stopped() {
+                break;
+            }
+            if failed.iter().any(|f| item.rel.starts_with(f)) {
+                continue;
+            }
+            let dst = dest.join(&item.rel);
+            if item.entry.folder {
+                if !self.folder(&dst) {
+                    failed.push(item.rel);
+                }
+            } else {
+                self.file(&item.entry, &dst);
+            }
+        }
+        self.finish()
+    }
+
+    fn plan(&mut self, e: Entry<F::Handle>, rel: PathBuf, dest: &Path, out: &mut Vec<PullItem<F::Handle>>) {
+        if !e.folder {
+            out.push(PullItem { entry: e, rel });
+            return;
+        }
+        let fs = self.fs;
+        let h = e.handle;
+        out.push(PullItem { entry: e, rel: rel.clone() });
+        let Some(mut children) = self.retry(&dest.join(&rel), true, || fs.list(Some(h))) else {
+            return;
+        };
+        children.sort_by(|a, b| a.name.cmp(&b.name));
+        for c in children {
+            if self.stopped() {
+                return;
+            }
+            let r = rel.join(&c.name);
+            self.plan(c, r, dest, out);
+        }
+    }
+
+    fn finish(mut self) -> PhoneSummary {
+        self.sum.cancelled = self.stopped();
+        self.sum
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    fn error(&mut self, path: &Path, message: String) {
+        self.stats.errors.fetch_add(1, Ordering::Relaxed);
+        self.sum.errors.push(ErrorItem {
+            path: path.to_path_buf(),
+            message,
+        });
+    }
+
+    /// Runs `f`, asking what to do when it fails. `None`: skipped or cancelled (already counted).
+    fn retry<T>(&mut self, path: &Path, can_retry: bool, mut f: impl FnMut() -> io::Result<T>) -> Option<T> {
+        loop {
+            match f() {
+                Ok(v) => return Some(v),
+                Err(_) if self.stopped() => return None,
+                Err(e) => {
+                    let answer = match self.on_error {
+                        Some(ask) => ask.ask(path, &e, can_retry),
+                        None => OnError::Skip,
+                    };
+                    match answer {
+                        OnError::Retry if can_retry => continue,
+                        OnError::Cancel => {
+                            self.stop.store(true, Ordering::Relaxed);
+                            return None;
+                        }
+                        _ => {
+                            self.error(path, e.to_string());
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Makes the folder (a folder already there is merged into). False when it cannot be used.
+    fn folder(&mut self, dst: &Path) -> bool {
+        match std::fs::symlink_metadata(dst) {
+            Ok(m) if m.is_dir() => return true,
+            Ok(_) => {
+                self.error(dst, "a file with this name is already there".into());
+                return false;
+            }
+            Err(_) => {}
+        }
+        if self.retry(dst, true, || std::fs::create_dir(dst)).is_none() {
+            return false;
+        }
+        self.sum.dirs_created += 1;
+        self.stats.dirs.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
+    fn file(&mut self, e: &Entry<F::Handle>, dst: &Path) {
+        let mut target = dst.to_path_buf();
+        if let Ok(meta) = std::fs::symlink_metadata(dst) {
+            if meta.is_dir() {
+                self.error(dst, "a folder with this name is already there".into());
+                return;
+            }
+            let answer = match self.on_conflict {
+                Some(ask) => ask.ask(dst, e.size, e.modified, &meta),
+                None => self.default_conflict,
+            };
+            match answer {
+                Conflict::Cancel => {
+                    self.stop.store(true, Ordering::Relaxed);
+                    return;
+                }
+                Conflict::Skip => {
+                    self.sum.skipped += 1;
+                    self.stats.skipped.fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
+                Conflict::KeepBoth => target = crate::copy::free_name(dst),
+                Conflict::Replace => {}
+            }
+        }
+        *self.stats.current.lock().unwrap() = target.clone();
+        // Download under a temporary name and move it into place only when it is complete,
+        // so a file that was there is never lost and a cancelled copy leaves nothing half-done.
+        let mut part = target.clone().into_os_string();
+        part.push(".darter-part");
+        let part = PathBuf::from(part);
+        let (fs, stats, stop, h) = (self.fs, self.stats, self.stop, e.handle);
+        let got = self.retry(&target, true, || {
+            stats.live.store(0, Ordering::Relaxed);
+            let r = fs.download(h, &part, stop, &stats.live);
+            stats.live.store(0, Ordering::Relaxed);
+            if r.is_err() {
+                let _ = std::fs::remove_file(&part);
+            }
+            r
+        });
+        if got.is_none() {
+            let _ = std::fs::remove_file(&part);
+            return;
+        }
+        if let Some(t) = e.modified {
+            if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&part) {
+                let _ = f.set_modified(t);
+            }
+        }
+        if let Err(err) = std::fs::rename(&part, &target) {
+            let _ = std::fs::remove_file(&part);
+            self.error(&target, err.to_string());
+            return;
+        }
+        self.sum.files += 1;
+        self.sum.bytes += e.size;
+        self.stats.files.fetch_add(1, Ordering::Relaxed);
+        self.stats.bytes.fetch_add(e.size, Ordering::Relaxed);
     }
 }
 
@@ -327,6 +554,24 @@ pub struct ShellTarget {
     pub storage_name: Option<String>,
     /// Folder names below the storage root.
     pub folders: Vec<String>,
+}
+
+/// Finds an item copied in Explorer by the name Explorer showed. When Explorer hides file
+/// extensions it shows "IMG_001" for "IMG_001.jpg", so a file whose name without the extension
+/// matches counts too, if only one does.
+pub fn find_copied<'e, H>(here: &'e [Entry<H>], shown: &str) -> Option<&'e Entry<H>> {
+    if let Some(e) = here.iter().find(|e| same_name(&e.name, shown)) {
+        return Some(e);
+    }
+    let stem = |n: &str| -> String {
+        match n.rfind('.') {
+            Some(i) if i > 0 => n[..i].to_string(),
+            _ => n.to_string(),
+        }
+    };
+    let mut hits = here.iter().filter(|e| !e.folder && same_name(&stem(&e.name), shown));
+    let first = hits.next()?;
+    hits.next().is_none().then_some(first)
 }
 
 /// The interface class every WPD (phone, camera) device path ends with.
@@ -355,17 +600,18 @@ pub fn shell_target(chain: &[(String, String)]) -> Option<ShellTarget> {
 
 // ---------- the real phone, over mtp-rs ----------
 
-pub use mtp::{open_target, MtpFs, OpenedTarget};
+pub use mtp::{open_items, open_target, MtpFs, OpenedItems, OpenedTarget};
 
 mod mtp {
-    use super::{same_name, Entry, PhoneFs, ShellTarget};
+    use super::{find_copied, same_name, Entry, PhoneFs, ShellTarget};
     use bytes::Bytes;
     use futures::executor::block_on;
-    use mtp_rs::{MtpDevice, NewObjectInfo, ObjectHandle, Storage};
-    use std::io::{self, Read};
+    use mtp_rs::{ByteRange, MtpDevice, NewObjectInfo, ObjectHandle, Storage, UtcOffset};
+    use std::io::{self, Read, Write};
     use std::ops::ControlFlow;
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     const CHUNK: usize = 1 << 20;
 
@@ -409,19 +655,27 @@ mod mtp {
         block_on(builder().open_first()).map_err(io_err)
     }
 
-    /// Opens the phone and finds the clicked folder on it.
-    pub fn open_target(t: &ShellTarget) -> io::Result<OpenedTarget> {
+    /// Opens the phone and the storage the target is on.
+    fn open_storage(t: &ShellTarget, writable_only: bool) -> io::Result<(MtpDevice, Storage)> {
         let device = open_device(t)?;
         let storages = block_on(device.storages()).map_err(io_err)?;
-        let writable: Vec<Storage> = storages.into_iter().filter(|s| s.info().is_writable).collect();
+        let usable: Vec<Storage> = storages
+            .into_iter()
+            .filter(|s| !writable_only || s.info().is_writable)
+            .collect();
         let storage = match &t.storage_name {
-            Some(name) => writable.into_iter().find(|s| same_name(s.info().description.trim(), name.trim())),
-            None if writable.len() == 1 => writable.into_iter().next(),
+            Some(name) => usable.into_iter().find(|s| same_name(s.info().description.trim(), name.trim())),
+            None if usable.len() == 1 => usable.into_iter().next(),
             None => None,
         }
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "storage"))?;
+        Ok((device, storage))
+    }
+
+    /// Follows folder names down from the storage root.
+    fn walk(storage: &Storage, folders: &[String]) -> io::Result<Option<ObjectHandle>> {
         let mut folder: Option<ObjectHandle> = None;
-        for name in &t.folders {
+        for name in folders {
             let list = block_on(storage.list_objects(folder)).map_err(io_err)?;
             let next = list
                 .into_iter()
@@ -429,6 +683,13 @@ mod mtp {
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, name.clone()))?;
             folder = Some(next.handle);
         }
+        Ok(folder)
+    }
+
+    /// Opens the phone and finds the clicked folder on it.
+    pub fn open_target(t: &ShellTarget) -> io::Result<OpenedTarget> {
+        let (device, storage) = open_storage(t, true)?;
+        let folder = walk(&storage, &t.folders)?;
         let mut parts = vec![t.device_name.clone(), storage.info().description.clone()];
         parts.extend(t.folders.iter().cloned());
         let folder_name = parts.last().cloned().unwrap_or_default();
@@ -443,6 +704,104 @@ mod mtp {
         })
     }
 
+    /// Files and folders copied on the phone, found again for a download.
+    pub struct OpenedItems {
+        pub fs: MtpFs,
+        pub items: Vec<Entry<ObjectHandle>>,
+        /// Names that were on the clipboard but are no longer on the phone.
+        pub missing: Vec<String>,
+        /// The phone folder they are in ("Download"), for the progress window.
+        pub folder_name: String,
+    }
+
+    /// Opens the phone and finds the items copied there with Ctrl+C. Explorer only copies items
+    /// from one folder at a time, so they all share a parent.
+    pub fn open_items(targets: &[ShellTarget]) -> io::Result<OpenedItems> {
+        let first = targets
+            .first()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "nothing copied"))?;
+        let parent_of = |t: &ShellTarget| -> Option<Vec<String>> {
+            let (_, parent) = t.folders.split_last()?;
+            Some(parent.to_vec())
+        };
+        let parent = parent_of(first).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "a whole storage cannot be copied, open it and copy its folders")
+        })?;
+        for t in targets {
+            if t.device_name != first.device_name
+                || t.storage_name != first.storage_name
+                || parent_of(t).as_ref() != Some(&parent)
+            {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "items from different folders"));
+            }
+        }
+        let (device, storage) = open_storage(first, false)?;
+        let folder = walk(&storage, &parent)?;
+        let fs = MtpFs {
+            _device: device,
+            storage,
+        };
+        let here = fs.list(folder)?;
+        let mut items = Vec::new();
+        let mut missing = Vec::new();
+        for t in targets {
+            let name = t.folders.last().cloned().unwrap_or_default();
+            match find_copied(&here, &name) {
+                Some(e) => items.push(e.clone()),
+                None => missing.push(name),
+            }
+        }
+        let folder_name = parent
+            .last()
+            .cloned()
+            .or_else(|| first.storage_name.clone())
+            .unwrap_or_else(|| first.device_name.clone());
+        Ok(OpenedItems {
+            fs,
+            items,
+            missing,
+            folder_name,
+        })
+    }
+
+    /// The phone's clock as a point in time. Phones nearly always write their local time with no
+    /// zone, so it is read in the PC's zone, which is the phone's too when it sits on the desk.
+    fn phone_time(d: mtp_rs::DateTime) -> Option<SystemTime> {
+        let secs = d.to_unix_seconds_with_fallback(local_offset())?;
+        if secs >= 0 {
+            UNIX_EPOCH.checked_add(Duration::from_secs(secs as u64))
+        } else {
+            UNIX_EPOCH.checked_sub(Duration::from_secs(secs.unsigned_abs()))
+        }
+    }
+
+    #[cfg(windows)]
+    fn local_offset() -> UtcOffset {
+        use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+        use windows_sys::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
+        use windows_sys::Win32::System::Time::SystemTimeToFileTime;
+        unsafe fn ticks(st: &SYSTEMTIME) -> i64 {
+            let mut ft: FILETIME = std::mem::zeroed();
+            SystemTimeToFileTime(st, &mut ft);
+            ((ft.dwHighDateTime as i64) << 32) | ft.dwLowDateTime as i64
+        }
+        unsafe {
+            let mut utc: SYSTEMTIME = std::mem::zeroed();
+            let mut local: SYSTEMTIME = std::mem::zeroed();
+            GetSystemTime(&mut utc);
+            GetLocalTime(&mut local);
+            // 100 ns ticks to minutes, rounded to the nearest quarter hour.
+            let minutes = (ticks(&local) - ticks(&utc)) as f64 / 600_000_000.0;
+            let minutes = ((minutes / 15.0).round() * 15.0) as i16;
+            UtcOffset::from_minutes(minutes).unwrap_or(UtcOffset::UTC)
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn local_offset() -> UtcOffset {
+        UtcOffset::UTC
+    }
+
     impl PhoneFs for MtpFs {
         type Handle = ObjectHandle;
 
@@ -454,6 +813,7 @@ mod mtp {
                     handle: o.handle,
                     folder: o.is_folder(),
                     size: o.size,
+                    modified: o.modified.and_then(phone_time),
                     name: o.filename,
                 })
                 .collect())
@@ -508,6 +868,28 @@ mod mtp {
                     }
                 }
             }
+        }
+
+        fn download(&self, h: ObjectHandle, dst: &Path, stop: &AtomicBool, progress: &AtomicU64) -> io::Result<()> {
+            let mut out = io::BufWriter::with_capacity(CHUNK, std::fs::File::create(dst)?);
+            let mut dl = block_on(self.storage.download(h, ByteRange::Full)).map_err(io_err)?;
+            let mut done = 0u64;
+            loop {
+                if stop.load(Ordering::Relaxed) {
+                    let _ = block_on(dl.cancel(mtp_rs::DEFAULT_CANCEL_TIMEOUT));
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+                }
+                match block_on(dl.next_chunk()) {
+                    None => break,
+                    Some(Ok(chunk)) => {
+                        out.write_all(&chunk)?;
+                        done += chunk.len() as u64;
+                        progress.store(done, Ordering::Relaxed);
+                    }
+                    Some(Err(e)) => return Err(io_err(e)),
+                }
+            }
+            out.into_inner().map_err(|e| e.into_error())?.sync_all()
         }
 
         fn delete(&self, h: ObjectHandle) -> io::Result<()> {
@@ -575,6 +957,7 @@ mod tests {
                     name: i.2.clone(),
                     folder: i.3,
                     size: i.4.len() as u64,
+                    modified: None,
                 })
                 .collect())
         }
@@ -598,6 +981,16 @@ mod tests {
             let data = std::fs::read(src)?;
             progress.store(data.len() as u64, Ordering::Relaxed);
             Ok(self.add(parent, name, false, &data))
+        }
+        fn download(&self, h: u32, dst: &Path, _stop: &AtomicBool, progress: &AtomicU64) -> io::Result<()> {
+            let mut f = self.fail_uploads.borrow_mut();
+            if *f > 0 {
+                *f -= 1;
+                return Err(io::Error::other("usb hiccup"));
+            }
+            let data = self.items.borrow().iter().find(|i| i.0 == h).map(|i| i.4.clone()).unwrap();
+            progress.store(data.len() as u64, Ordering::Relaxed);
+            std::fs::write(dst, data)
         }
         fn delete(&self, h: u32) -> io::Result<()> {
             self.items.borrow_mut().retain(|i| i.0 != h);
@@ -737,8 +1130,8 @@ mod tests {
     #[test]
     fn free_names() {
         let taken = vec![
-            Entry { handle: 1, name: "IMG.jpg".into(), folder: false, size: 0 },
-            Entry { handle: 2, name: "img (2).JPG".into(), folder: false, size: 0 },
+            Entry { handle: 1, name: "IMG.jpg".into(), folder: false, size: 0, modified: None },
+            Entry { handle: 2, name: "img (2).JPG".into(), folder: false, size: 0, modified: None },
         ];
         assert_eq!(free_name("IMG.jpg", &taken), "IMG (3).jpg");
         assert_eq!(free_name("notes", &taken), "notes (2)");
@@ -766,5 +1159,159 @@ mod tests {
         assert_eq!((t.storage_name, t.folders.len()), (None, 0));
         // A normal folder is not a phone.
         assert!(shell_target(&[(r"C:\Users".into(), "Users".into())]).is_none());
+    }
+
+    // ---------- from the phone to the PC ----------
+
+    struct PullAlways(Conflict);
+    impl PullConflictAsk for PullAlways {
+        fn ask(&self, _: &Path, _: u64, _: Option<SystemTime>, _: &std::fs::Metadata) -> Conflict {
+            self.0
+        }
+    }
+
+    /// A phone with Download/{a.jpg, Tatil/{b.txt, alt/c.txt}}; returns it and the two items.
+    fn phone_tree() -> (FakePhone, Vec<Entry<u32>>) {
+        let p = FakePhone::default();
+        let dl = p.add(None, "Download", true, b"");
+        p.add(Some(dl), "a.jpg", false, b"phone-a");
+        let t = p.add(Some(dl), "Tatil", true, b"");
+        p.add(Some(t), "b.txt", false, b"bbb");
+        let alt = p.add(Some(t), "alt", true, b"");
+        p.add(Some(alt), "c.txt", false, b"c");
+        let items = p.list(Some(dl)).unwrap();
+        (p, items)
+    }
+
+    fn pull(
+        phone: &FakePhone,
+        items: &[Entry<u32>],
+        dest: &Path,
+        ask: Option<&dyn PullConflictAsk>,
+        err: Option<&dyn ErrorAsk>,
+    ) -> (PhoneSummary, (u64, u64)) {
+        let stats = Stats::default();
+        let stop = AtomicBool::new(false);
+        let mut c = PhonePull::new(phone, &stats, &stop);
+        c.on_conflict = ask;
+        c.on_error = err;
+        let planned = std::sync::Mutex::new((0, 0));
+        let s = c.run(items, dest, &|f, b| *planned.lock().unwrap() = (f, b));
+        assert_eq!(stats.files.load(Ordering::Relaxed), s.files);
+        let p = *planned.lock().unwrap();
+        (s, p)
+    }
+
+    fn leftovers(dir: &Path) -> usize {
+        walk_names(dir).iter().filter(|n| n.ends_with(".darter-part")).count()
+    }
+
+    fn walk_names(dir: &Path) -> Vec<String> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(dir).unwrap() {
+            let e = e.unwrap();
+            out.push(e.file_name().to_string_lossy().into_owned());
+            if e.file_type().unwrap().is_dir() {
+                out.extend(walk_names(&e.path()));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn pull_copies_files_and_folders() {
+        let (phone, items) = phone_tree();
+        let t = tempfile::tempdir().unwrap();
+        let (s, planned) = pull(&phone, &items, t.path(), None, None);
+        assert_eq!(planned, (3, 11));
+        assert_eq!((s.files, s.bytes, s.dirs_created), (3, 11, 2));
+        assert!(s.errors.is_empty());
+        assert_eq!(std::fs::read(t.path().join("a.jpg")).unwrap(), b"phone-a");
+        assert_eq!(std::fs::read(t.path().join("Tatil/b.txt")).unwrap(), b"bbb");
+        assert_eq!(std::fs::read(t.path().join("Tatil/alt/c.txt")).unwrap(), b"c");
+        assert_eq!(leftovers(t.path()), 0);
+    }
+
+    #[test]
+    fn pull_merges_into_a_folder_already_there() {
+        let (phone, items) = phone_tree();
+        let t = tempfile::tempdir().unwrap();
+        std::fs::create_dir(t.path().join("Tatil")).unwrap();
+        std::fs::write(t.path().join("Tatil/mine.txt"), b"keep").unwrap();
+        let (s, _) = pull(&phone, &items, t.path(), None, None);
+        assert_eq!((s.files, s.dirs_created), (3, 1));
+        assert_eq!(std::fs::read(t.path().join("Tatil/mine.txt")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn pull_same_name_skip_replace_keep_both() {
+        let (phone, items) = phone_tree();
+        let a = vec![items.iter().find(|e| e.name == "a.jpg").unwrap().clone()];
+
+        let t = tempfile::tempdir().unwrap();
+        std::fs::write(t.path().join("a.jpg"), b"old").unwrap();
+        let (s, _) = pull(&phone, &a, t.path(), Some(&PullAlways(Conflict::Skip)), None);
+        assert_eq!((s.files, s.skipped), (0, 1));
+        assert_eq!(std::fs::read(t.path().join("a.jpg")).unwrap(), b"old");
+
+        let (s, _) = pull(&phone, &a, t.path(), None, None);
+        assert_eq!((s.files, s.skipped), (0, 1), "no question asked means skip");
+
+        let (s, _) = pull(&phone, &a, t.path(), Some(&PullAlways(Conflict::Replace)), None);
+        assert_eq!(s.files, 1);
+        assert_eq!(std::fs::read(t.path().join("a.jpg")).unwrap(), b"phone-a");
+
+        let (s, _) = pull(&phone, &a, t.path(), Some(&PullAlways(Conflict::KeepBoth)), None);
+        assert_eq!(s.files, 1);
+        let mut names = walk_names(t.path());
+        names.sort();
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert!(names.contains(&"a.jpg".to_string()));
+        assert_eq!(leftovers(t.path()), 0);
+    }
+
+    #[test]
+    fn pull_cancel_at_a_same_name_question_stops() {
+        let (phone, items) = phone_tree();
+        let t = tempfile::tempdir().unwrap();
+        std::fs::write(t.path().join("a.jpg"), b"old").unwrap();
+        let (s, _) = pull(&phone, &items, t.path(), Some(&PullAlways(Conflict::Cancel)), None);
+        assert!(s.cancelled);
+        assert_eq!(s.files, 0);
+        assert!(!t.path().join("Tatil/b.txt").exists());
+    }
+
+    #[test]
+    fn pull_retries_a_failed_download() {
+        let (phone, items) = phone_tree();
+        *phone.fail_uploads.borrow_mut() = 1;
+        let t = tempfile::tempdir().unwrap();
+        let asked = RetryOnce(std::sync::Mutex::new(0));
+        let (s, _) = pull(&phone, &items, t.path(), None, Some(&asked));
+        assert_eq!(s.files, 3);
+        assert_eq!(*asked.0.lock().unwrap(), 1);
+        assert_eq!(leftovers(t.path()), 0);
+    }
+
+    #[test]
+    fn pull_skips_a_folder_blocked_by_a_file() {
+        let (phone, items) = phone_tree();
+        let t = tempfile::tempdir().unwrap();
+        std::fs::write(t.path().join("Tatil"), b"a file").unwrap();
+        let (s, _) = pull(&phone, &items, t.path(), None, None);
+        assert_eq!(s.files, 1);
+        assert_eq!(s.errors.len(), 1);
+        assert_eq!(std::fs::read(t.path().join("Tatil")).unwrap(), b"a file");
+    }
+
+    #[test]
+    fn finds_copied_items_when_explorer_hides_extensions() {
+        let e = |n: &str, folder| Entry { handle: 0u32, name: n.into(), folder, size: 0, modified: None };
+        let here = vec![e("IMG_001.jpg", false), e("IMG_002.jpg", false), e("IMG_002.png", false), e("Notlar", true)];
+        assert_eq!(find_copied(&here, "IMG_001.jpg").unwrap().name, "IMG_001.jpg");
+        assert_eq!(find_copied(&here, "img_001").unwrap().name, "IMG_001.jpg");
+        assert!(find_copied(&here, "IMG_002").is_none(), "two files fit");
+        assert_eq!(find_copied(&here, "Notlar").unwrap().name, "Notlar");
+        assert!(find_copied(&here, "Yok").is_none());
     }
 }

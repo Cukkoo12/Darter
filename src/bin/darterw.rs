@@ -5,6 +5,8 @@
 //! Usage: darterw --paste FOLDER
 //!        darterw --paste-item %I   (the item Explorer's menu was opened on: a
 //!        folder, a drive or a folder inside a phone)
+//!        Files copied in a phone folder (Ctrl+C there puts no file paths on the clipboard)
+//!        are pulled from the phone into the folder.
 //!        darterw --paste FOLDER --admin ITEM...   (run again with administrator
 //!        permission: copies ITEM... and skips what is already there unchanged)
 
@@ -254,7 +256,19 @@ mod win {
         let dest = shell::fix_explorer_dir(&dest);
 
         let again_as_admin = admin_items.is_some();
-        let items = match admin_items.map(Ok).unwrap_or_else(shell::clipboard_paths) {
+        // Files copied on a phone: Explorer puts no paths on the clipboard for them.
+        let mut pull: Vec<darter::phone::ShellTarget> = Vec::new();
+        let clip = match admin_items.map(Ok).unwrap_or_else(shell::clipboard_paths) {
+            Err(e) if e.contains("no files") && !again_as_admin => match shell::clipboard_phone_items() {
+                Ok(v) if !v.is_empty() => {
+                    pull = v;
+                    Ok(Vec::new())
+                }
+                _ => Err(e),
+            },
+            r => r,
+        };
+        let items = match clip {
             Ok(v) => v,
             Err(e) => {
                 let msg = if e.contains("busy") {
@@ -272,7 +286,19 @@ mod win {
                 return 2;
             }
         };
+        if !pull.is_empty() && phone.is_some() {
+            message_box(
+                text.t(
+                    "Telefondan telefona yapıştırma desteklenmiyor. Dosyaları önce bilgisayardaki bir klasöre yapıştırın.",
+                    "Pasting from a phone onto a phone is not supported. Paste the files into a folder on the PC first.",
+                ),
+                "Darter",
+                MB_OK | MB_ICONINFORMATION,
+            );
+            return 2;
+        }
         let plan = match &phone {
+            _ if !pull.is_empty() => shell::PastePlan::default(),
             Some(_) => shell::PastePlan {
                 jobs: items.iter().map(|p| (p.clone(), PathBuf::new())).collect(),
                 skipped: Vec::new(),
@@ -280,11 +306,22 @@ mod win {
             None => shell::paste_plan(&items, &dest),
         };
 
-        let from = items
-            .first()
-            .and_then(|p| p.parent())
-            .map(folder_label)
-            .unwrap_or_default();
+        let from = match pull.first() {
+            // The phone folder the files were copied in.
+            Some(t) => t
+                .folders
+                .len()
+                .checked_sub(2)
+                .and_then(|i| t.folders.get(i))
+                .or(t.storage_name.as_ref())
+                .unwrap_or(&t.device_name)
+                .clone(),
+            None => items
+                .first()
+                .and_then(|p| p.parent())
+                .map(folder_label)
+                .unwrap_or_default(),
+        };
         let to = match &phone {
             Some(t) => t
                 .folders
@@ -315,7 +352,7 @@ mod win {
             shown: AtomicBool::new(false),
             marquee: AtomicBool::new(true),
             exit_code: AtomicI32::new(0),
-            admin_args: if phone.is_some() || unsafe { IsUserAnAdmin() } != 0 {
+            admin_args: if phone.is_some() || !pull.is_empty() || unsafe { IsUserAnAdmin() } != 0 {
                 None
             } else {
                 admin_command(&dest, &items)
@@ -330,7 +367,8 @@ mod win {
         }
 
         // Count the total in the background, so the bar can show a percentage.
-        {
+        // (A copy from the phone counts its own total once it has listed the phone's folders.)
+        if pull.is_empty() {
             let srcs: Vec<PathBuf> = plan.jobs.iter().map(|(s, _)| s.clone()).collect();
             std::thread::spawn(move || {
                 let a = app();
@@ -343,6 +381,15 @@ mod win {
         let jobs = plan.jobs;
         let asker = Arc::new(Asker::default());
         let err_asker = Arc::new(ErrAsker::default());
+        if !pull.is_empty() {
+            std::thread::spawn(move || {
+                copy_from_phone(&pull, &dest, &err_asker);
+                let a = app();
+                a.done.store(true, Ordering::Relaxed);
+                unsafe { PostMessageW(h(&H_MAIN), WM_DONE, 0, 0) };
+            });
+            return message_loop();
+        }
         if let Some(target) = phone {
             std::thread::spawn(move || {
                 copy_to_phone(&target, &items, &err_asker);
@@ -441,6 +488,99 @@ mod win {
                     message,
                 });
             }
+        }
+    }
+
+    /// Copies the items copied on the phone into the folder `dest`.
+    fn copy_from_phone(items: &[darter::phone::ShellTarget], dest: &std::path::Path, err_asker: &ErrAsker) {
+        let a = app();
+        let t = &a.text;
+        let stats = Arc::new(Stats::default());
+        *a.cur.lock().unwrap() = Some(stats.clone());
+        match darter::phone::open_items(items) {
+            Ok(opened) => {
+                let missing = opened.missing.len() as u64;
+                {
+                    let mut errs = a.errors.lock().unwrap();
+                    for name in &opened.missing {
+                        errs.push(ErrorItem {
+                            path: PathBuf::from(name),
+                            message: t
+                                .t("telefonda bulunamadı (taşınmış ya da silinmiş olabilir)", "not found on the phone (it may have been moved or deleted)")
+                                .into(),
+                        });
+                    }
+                }
+                a.base_other.fetch_add(missing, Ordering::Relaxed);
+                let asker = PullAsker::default();
+                let mut job = darter::phone::PhonePull::new(&opened.fs, &stats, &a.stop);
+                job.on_conflict = Some(&asker);
+                job.on_error = Some(err_asker);
+                let sum = job.run(&opened.items, dest, &|files, bytes| {
+                    a.total_files.store(files + missing, Ordering::Relaxed);
+                    a.total_bytes.store(bytes, Ordering::Relaxed);
+                    a.counted.store(true, Ordering::Relaxed);
+                });
+                let mut cur = a.cur.lock().unwrap();
+                a.base_files.fetch_add(sum.files, Ordering::Relaxed);
+                a.base_bytes.fetch_add(sum.bytes, Ordering::Relaxed);
+                a.base_other.fetch_add(sum.skipped + sum.errors.len() as u64, Ordering::Relaxed);
+                a.errors.lock().unwrap().extend(sum.errors);
+                *cur = None;
+            }
+            Err(e) => {
+                let device = items.first().map(|i| i.device_name.clone()).unwrap_or_default();
+                let message = if e.kind() == std::io::ErrorKind::InvalidInput {
+                    if t.tr {
+                        format!("Telefonda kopyalananlar okunamadı ({e}). Bir klasörün içindeki dosya ya da klasörleri kopyalayın.")
+                    } else {
+                        format!("Could not read what was copied on the phone ({e}). Copy files or folders inside a folder.")
+                    }
+                } else if t.tr {
+                    format!(
+                        "Telefona bağlanılamadı ({e}). Telefonun kilidi açık olsun ve USB ayarı \"Dosya aktarımı\" seçili olsun."
+                    )
+                } else {
+                    format!("Could not connect to the phone ({e}). Unlock the phone and set USB to \"File transfer\".")
+                };
+                *a.cur.lock().unwrap() = None;
+                a.errors.lock().unwrap().push(ErrorItem {
+                    path: PathBuf::from(device),
+                    message,
+                });
+            }
+        }
+    }
+
+    /// The same-name question for a file copied from the phone into a folder on the PC.
+    #[derive(Default)]
+    struct PullAsker {
+        for_all: Mutex<Option<darter::Conflict>>,
+    }
+
+    impl darter::phone::PullConflictAsk for PullAsker {
+        fn ask(
+            &self,
+            dst: &std::path::Path,
+            src_size: u64,
+            src_modified: Option<std::time::SystemTime>,
+            dst_meta: &std::fs::Metadata,
+        ) -> darter::Conflict {
+            let _one = DIALOG.lock().unwrap_or_else(|e| e.into_inner());
+            let mut all = self.for_all.lock().unwrap();
+            if let Some(c) = *all {
+                return c;
+            }
+            if app().stop.load(Ordering::Relaxed) {
+                return darter::Conflict::Cancel;
+            }
+            let (answer, same_for_rest) = conflict_dialog(dst, (src_size, src_modified), dst_meta);
+            if answer == darter::Conflict::Cancel {
+                on_button();
+            } else if same_for_rest {
+                *all = Some(answer);
+            }
+            answer
         }
     }
 
@@ -948,7 +1088,7 @@ mod win {
             if app().stop.load(Ordering::Relaxed) {
                 return darter::Conflict::Cancel;
             }
-            let (answer, same_for_rest) = conflict_dialog(dst, src_meta, dst_meta);
+            let (answer, same_for_rest) = conflict_dialog(dst, (src_meta.len(), src_meta.modified().ok()), dst_meta);
             if answer == darter::Conflict::Cancel {
                 on_button();
             } else if same_for_rest {
@@ -958,9 +1098,10 @@ mod win {
         }
     }
 
+    /// `src`: the size and change time of the file being copied.
     fn conflict_dialog(
         dst: &std::path::Path,
-        src_meta: &std::fs::Metadata,
+        src: (u64, Option<std::time::SystemTime>),
         dst_meta: &std::fs::Metadata,
     ) -> (darter::Conflict, bool) {
         let name = dst
@@ -972,16 +1113,16 @@ mod win {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let (src_newer, dst_newer) = match (src_meta.modified(), dst_meta.modified()) {
-            (Ok(x), Ok(y)) if x > y => (true, false),
-            (Ok(x), Ok(y)) if y > x => (false, true),
+        let (src_newer, dst_newer) = match (src.1, dst_meta.modified()) {
+            (Some(x), Ok(y)) if x > y => (true, false),
+            (Some(x), Ok(y)) if y > x => (false, true),
             _ => (false, false),
         };
         conflict_dialog_parts(
             &name,
             &folder,
             &other,
-            (src_meta.len(), src_newer),
+            (src.0, src_newer),
             (dst_meta.len(), dst_newer),
         )
     }

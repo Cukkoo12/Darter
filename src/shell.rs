@@ -8,22 +8,11 @@ use std::path::PathBuf;
 pub fn clipboard_paths() -> Result<Vec<PathBuf>, String> {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
-    use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData};
     use windows_sys::Win32::UI::Shell::DragQueryFileW;
     const CF_HDROP: u32 = 15;
 
-    // Another program may hold the clipboard for a moment: try a few times.
-    let mut opened = false;
-    for _ in 0..20 {
-        if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
-            opened = true;
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    if !opened {
-        return Err("the clipboard is busy, try again".into());
-    }
+    open_clipboard()?;
     let mut out = Vec::new();
     unsafe {
         let h = GetClipboardData(CF_HDROP);
@@ -48,6 +37,138 @@ pub fn clipboard_paths() -> Result<Vec<PathBuf>, String> {
 #[cfg(not(windows))]
 pub fn clipboard_paths() -> Result<Vec<PathBuf>, String> {
     Err("--paste works only on Windows".into())
+}
+
+/// Another program may hold the clipboard for a moment: tries a few times.
+#[cfg(windows)]
+fn open_clipboard() -> Result<(), String> {
+    use windows_sys::Win32::System::DataExchange::OpenClipboard;
+    for _ in 0..20 {
+        if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    Err("the clipboard is busy, try again".into())
+}
+
+/// Items copied in a phone folder with Ctrl+C. Explorer puts no file paths on the clipboard
+/// for them (they are not on a drive), only its own item list, "Shell IDList Array": a count,
+/// then offsets to the parent folder's ID list and to each item's ID list below it.
+/// Empty when the clipboard holds no phone items.
+#[cfg(windows)]
+pub fn clipboard_phone_items() -> Result<Vec<crate::phone::ShellTarget>, String> {
+    use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, RegisterClipboardFormatW};
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
+    use windows_sys::Win32::UI::Shell::{ILCombine, ILFree};
+
+    let format: Vec<u16> = "Shell IDList Array\0".encode_utf16().collect();
+    let format = unsafe { RegisterClipboardFormatW(format.as_ptr()) };
+    if format == 0 {
+        return Ok(Vec::new());
+    }
+    open_clipboard()?;
+    // Copy the bytes out, so the clipboard is closed again at once.
+    let data: Vec<u8> = unsafe {
+        let h = GetClipboardData(format);
+        let mut v = Vec::new();
+        if !h.is_null() {
+            let p = GlobalLock(h as _) as *const u8;
+            if !p.is_null() {
+                v = std::slice::from_raw_parts(p, GlobalSize(h as _)).to_vec();
+                GlobalUnlock(h as _);
+            }
+        }
+        CloseClipboard();
+        v
+    };
+    let u32_at = |i: usize| -> Option<usize> {
+        let b = data.get(i..i + 4)?;
+        Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+    };
+    let Some(count) = u32_at(0) else {
+        return Ok(Vec::new());
+    };
+    if count == 0 || count > 100_000 {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    unsafe {
+        CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+        let at = |off: usize| -> Option<*const ITEMIDLIST> {
+            // An ID list is at least its 2-byte terminator.
+            (off + 2 <= data.len()).then(|| data.as_ptr().add(off) as *const ITEMIDLIST)
+        };
+        let Some(parent) = u32_at(4).and_then(at) else {
+            return Ok(Vec::new());
+        };
+        for i in 1..=count {
+            let Some(child) = u32_at(4 + 4 * i).and_then(at) else {
+                return Ok(Vec::new());
+            };
+            let full = ILCombine(parent, child);
+            if full.is_null() {
+                return Ok(Vec::new());
+            }
+            let chain = pidl_chain(full);
+            ILFree(full);
+            match crate::phone::shell_target(&chain) {
+                Some(t) => out.push(t),
+                // Not a phone item: this is not a phone copy.
+                None => return Ok(Vec::new()),
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(not(windows))]
+pub fn clipboard_phone_items() -> Result<Vec<crate::phone::ShellTarget>, String> {
+    Ok(Vec::new())
+}
+
+/// The name Explorer shows for an item ID list, in the form `kind` asks for.
+#[cfg(windows)]
+unsafe fn pidl_name(
+    pidl: *const windows_sys::Win32::UI::Shell::Common::ITEMIDLIST,
+    kind: windows_sys::Win32::UI::Shell::SIGDN,
+) -> Option<String> {
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::SHGetNameFromIDList;
+    let mut out: windows_sys::core::PWSTR = std::ptr::null_mut();
+    if SHGetNameFromIDList(pidl, kind, &mut out) != 0 || out.is_null() {
+        return None;
+    }
+    let mut len = 0;
+    while *out.add(len) != 0 {
+        len += 1;
+    }
+    let s = String::from_utf16_lossy(std::slice::from_raw_parts(out, len));
+    CoTaskMemFree(out as *const _);
+    Some(s)
+}
+
+/// (parsing name, display name) of an item and each of its parents, outermost first.
+/// Shortens `pidl` in place down to the desktop.
+#[cfg(windows)]
+unsafe fn pidl_chain(pidl: *mut windows_sys::Win32::UI::Shell::Common::ITEMIDLIST) -> Vec<(String, String)> {
+    use windows_sys::Win32::UI::Shell::{ILGetSize, ILRemoveLastID, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY};
+    let mut chain = Vec::new();
+    loop {
+        if ILGetSize(pidl) <= 2 {
+            break;
+        }
+        let parsing = pidl_name(pidl, SIGDN_DESKTOPABSOLUTEPARSING).unwrap_or_default();
+        let shown = pidl_name(pidl, SIGDN_NORMALDISPLAY).unwrap_or_default();
+        chain.push((parsing, shown));
+        if ILRemoveLastID(pidl) == 0 {
+            break;
+        }
+    }
+    chain.reverse();
+    chain
 }
 
 /// Menu language: Turkish or English.
@@ -184,32 +305,18 @@ pub enum ClickedItem {
 /// Reads the item Explorer passes with `%I` (":handle:process" of a shared item ID list).
 #[cfg(windows)]
 pub fn clicked_item(token: &str) -> Result<ClickedItem, String> {
-    use windows_sys::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED};
+    use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
     use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
     use windows_sys::Win32::UI::Shell::{
-        ILClone, ILFree, ILGetSize, ILRemoveLastID, SHGetNameFromIDList, SHLockShared, SHUnlockShared,
-        SIGDN, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY,
+        ILClone, ILFree, SHLockShared, SHUnlockShared, SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY,
     };
+    let name = |p, k| unsafe { pidl_name(p, k) };
 
     let mut parts = token.trim().trim_start_matches(':').split(':');
     let handle: usize = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
     let pid: u32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
     if handle == 0 {
         return Err("Explorer did not say which item was clicked".into());
-    }
-
-    unsafe fn name(pidl: *const ITEMIDLIST, kind: SIGDN) -> Option<String> {
-        let mut out: windows_sys::core::PWSTR = std::ptr::null_mut();
-        if SHGetNameFromIDList(pidl, kind, &mut out) != 0 || out.is_null() {
-            return None;
-        }
-        let mut len = 0;
-        while *out.add(len) != 0 {
-            len += 1;
-        }
-        let s = String::from_utf16_lossy(std::slice::from_raw_parts(out, len));
-        CoTaskMemFree(out as *const _);
-        Some(s)
     }
 
     unsafe {
@@ -231,21 +338,9 @@ pub fn clicked_item(token: &str) -> Result<ClickedItem, String> {
             return Ok(if p.is_dir() { ClickedItem::Folder(p) } else { ClickedItem::Other(display) });
         }
 
-        // Not on disk: collect the names of the item and its parents, outermost first.
-        let mut chain = Vec::new();
-        loop {
-            if ILGetSize(pidl) <= 2 {
-                break;
-            }
-            let parsing = name(pidl, SIGDN_DESKTOPABSOLUTEPARSING).unwrap_or_default();
-            let shown = name(pidl, SIGDN_NORMALDISPLAY).unwrap_or_default();
-            chain.push((parsing, shown));
-            if ILRemoveLastID(pidl) == 0 {
-                break;
-            }
-        }
+        // Not on disk: the names of the item and its parents tell which phone folder it is.
+        let chain = pidl_chain(pidl);
         ILFree(pidl);
-        chain.reverse();
         Ok(match crate::phone::shell_target(&chain) {
             Some(t) => ClickedItem::Phone(t),
             None => ClickedItem::Other(display),

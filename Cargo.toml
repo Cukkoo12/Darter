@@ -35,6 +35,9 @@ windows-sys = { version = "0.59", features = [
     "Win32_Globalization",
     "Win32_System_Com",
     "Win32_UI_Shell_Common",
+    "Win32_System_Memory",
+    "Win32_System_SystemInformation",
+    "Win32_System_Time",
 ] }
 
 [dev-dependencies]
