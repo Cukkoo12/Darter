@@ -47,6 +47,8 @@ param(
     # Seconds to wait before each run, so an SSD can empty its fast write cache.
     [int]$PauseSeconds = 0,
     [switch]$Flush,
+    # Use exactly -Tools (do not add robocopyJ/darterSys for large files).
+    [switch]$OnlyTools,
     [string]$Csv
 )
 $ErrorActionPreference = 'Stop'
@@ -91,8 +93,10 @@ foreach ($f in [System.IO.Directory]::EnumerateFiles($Source, '*', [System.IO.Se
     $srcFiles++; $srcBytes += $len
     if ($len -gt $maxFile) { $maxFile = $len }
 }
-if ($maxFile -ge 256MB -and $Tools -notcontains 'robocopyJ') { $Tools += 'robocopyJ' }
-if ($maxFile -ge 256MB -and $Tools -contains 'darter' -and $Tools -notcontains 'darterSys') { $Tools += 'darterSys' }
+if (-not $OnlyTools) {
+    if ($maxFile -ge 256MB -and $Tools -notcontains 'robocopyJ') { $Tools += 'robocopyJ' }
+    if ($maxFile -ge 256MB -and $Tools -contains 'darter' -and $Tools -notcontains 'darterSys') { $Tools += 'darterSys' }
+}
 
 $active = @()
 foreach ($t in $Tools) {

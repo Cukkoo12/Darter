@@ -150,7 +150,7 @@ foreach ($t in $targets) {
         $csv = Join-Path $here ("large-{0}-{1}.csv" -f $s, ($t.Name -replace '[^A-Za-z0-9]', ''))
         $toolList = if ($Tools) { @($Tools) } elseif ($t.Name -eq 'same disk') { @('explorer', 'robocopyJ', 'darterSys', 'darterDirect', 'darter') } else { @('explorer', 'robocopyJ', 'darterSys', 'darter') }
         & (Join-Path $here 'bench.ps1') -Source "$root\$s" -Target $t.Path -Runs $Runs `
-            -Tools $toolList -Flush `
+            -Tools $toolList -OnlyTools:([bool]$Tools) -Flush `
             -PauseSeconds $PauseSeconds -Darter $Darter -Csv $csv
         "" | Add-Content -LiteralPath $log
         $title | Add-Content -LiteralPath $log
