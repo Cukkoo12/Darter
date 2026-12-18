@@ -51,6 +51,10 @@ darter D:\src D:\dst --dry-run
 | `--json` | Print the summary as JSON |
 | `-q, --quiet` | Hide the progress line |
 | `--retries N` / `--wait SECS` | Extra tries for a failed file (default 2) and the wait between them (default 1 s) |
+| `--links skip\|follow\|copy` | Symbolic links and junctions: `skip` counts them (default), `follow` copies what they point to (loops are cut), `copy` makes the same link in the destination (needs Developer Mode or administrator rights; junctions are made as folder links) |
+| `--mirror` | After copying, delete files and folders in DEST that are not in SOURCE. Nothing is deleted if the source could not be listed completely or is empty. With `--dry-run` it only lists them (`delete: ...`) |
+| `--acl` | Also copy permissions (ACL) and, when Windows allows it, owner and group |
+| `--resume` | Keep a half-copied large file (Darter's engine) when a copy stops, and go on from there next time if the source is unchanged |
 | `--paste FOLDER` | Paste what was copied in Explorer (Ctrl+C) into a folder |
 | `--install-menu` / `--uninstall-menu` | Add or remove the right-click menu (current user, no admin) |
 | `--menu-lang tr\|en` | Menu language (default: Windows language) |
@@ -61,6 +65,9 @@ darter D:\src D:\dst --dry-run
 | `--large-read auto\|cached\|direct` | How large files are read (default `auto`: through the Windows cache when both sides are on one disk, past it otherwise) |
 
 Exit codes: `0` success, `1` some files failed (listed at the end), `2` could not start, `130` Ctrl+C. A failed file never stops the copy.
+
+### New in this version
+Folder timestamps are now copied; added `--links`, `--mirror`, `--acl` and `--resume` (see the table above).
 
 ### Right-click menu
 Copy files or folders in Explorer with Ctrl+C, right-click empty space in the target folder (or a folder, a drive in This PC such as a USB stick, or a phone folder) and pick **Paste with Darter** (on a folder: **Paste into this folder with Darter**). A copy window opens; it closes by itself when done. When a file or folder cannot be copied, it asks: try again, skip it, or cancel (0.6.3). If it needs administrator permission, you can continue as administrator: Darter opens again with permission and copies what is left, skipping what is already there.
@@ -109,10 +116,11 @@ Large files, same disk and to a second disk, in one command (about 19 GB on the 
 - Long paths (over 260 characters) are supported.
 
 ### Limitations
-- No ACLs or owner info. Alternate data streams (like the "downloaded from the internet" mark) are kept on mid and large files, not on files under `--small-limit`.
-- Symbolic links and junctions are counted, not followed.
-- No folder timestamps, mirror mode or resume.
-- Network shares (SMB) are not tested.
+- ACLs and owner are copied only with `--acl`; unchanged files skipped by `--update` do not get their permissions refreshed. Alternate data streams (like the "downloaded from the internet" mark) are kept on mid and large files, not on files under `--small-limit`.
+- Symbolic links and junctions are not followed unless you ask (`--links`).
+- Folder times are copied (created, modified, accessed), as the last step of a run. Folder attributes are not.
+- `--resume` continues large files copied by Darter's own engine only; small and mid files are copied again from the start. It resumes about 8 MB before where the last run stopped (data still in a disk cache is written again). A run that is killed or loses power leaves no note and starts over.
+- Network shares (SMB): see the SMB note below.
 
 Darter does not change Windows Defender settings.
 
@@ -156,6 +164,13 @@ darter KAYNAK HEDEF [seçenekler]
 ```
 Seçeneklerin tam listesi için yukarıdaki İngilizce tabloya bakın veya `darter --help` yazın. Sık kullanılanlar: `--update` (aynı olanları atla), `--verify` (xxh3 ile doğrula), `--dry-run` (yazmadan listele), `-j N` (işçi sayısı).
 
+Yeni seçenekler:
+- `--links skip|follow|copy`: sembolik bağlantılar ve junction'lar. `skip` (varsayılan) sayar ama kopyalamaz; `follow` işaret ettikleri yeri kopyalar (döngüler kesilir); `copy` bağlantının kendisini hedefte yeniden oluşturur (Geliştirici Modu ya da yönetici hakkı gerekir; junction'lar klasör bağlantısı olarak yapılır).
+- `--mirror`: kopyadan sonra HEDEF'te olup KAYNAK'ta olmayan dosya ve klasörleri siler. Kaynak tam listelenemediyse ya da boşsa hiçbir şey silinmez. `--dry-run` ile yalnızca listeler (`delete: ...`).
+- `--acl`: izinleri (ACL) ve Windows izin verirse sahip ile grubu da kopyalar.
+- `--resume`: durmuş bir kopyada yarım kalan büyük dosyayı saklar (Darter'ın kendi motoru) ve kaynak değişmediyse bir sonraki çalıştırmada kaldığı yerden sürdürür. Yaklaşık 8 MB geriden başlar; kill ya da elektrik kesintisinde not kalmaz, baştan başlar.
+- Klasör zaman damgaları artık kopyalanır (oluşturma, değiştirme, erişim; her çalıştırmanın son adımında).
+
 Çıkış kodları: `0` başarılı, `1` bazı dosyalarda hata (liste sonda), `2` başlatılamadı, `130` Ctrl+C. Hatalı bir dosya kopyayı durdurmaz.
 
 ### Sağ tık menüsü
@@ -180,9 +195,9 @@ Set: 100.000 dosya × 4 KB (409,6 MB). Makine: i5-12450H, NVMe SSD, Windows 11, 
 256 MB ve üstü dosyalar Darter'ın kendi motoruyla kopyalanır: okuyan iş parçacıkları büyük, hizalı blokları önden okur, tek yazıcı sırayla yazar; hedef önbelleksiz yazılır (Darter bitti dediğinde veri diskte olur) ve yeri baştan ayrılır. Kaynak da önbelleksiz okunur; iki taraf aynı diskteyse (0.6.1) Gezgin gibi Windows önbelleğinden okunur, böylece hâlâ RAM'de olan bir dosya için diskten okuma yapılmaz. Blok boyu diske göre seçilir: SSD/NVMe'de 8 MB ve okuma-yazma üst üste; iki taraf aynı sabit diskteyse 64 MB. SSD'de birden fazla büyük dosya aynı anda kopyalanır (testlerde tek tek kopyalamaktan biraz hızlı ve daha istikrarlı çıktı), sabit diskte tek tek; küçük dosyalar her zaman paralel gider. Ağ paylaşımı, ReFS/Dev Drive, sıkıştırılmış ya da şifreli dosyalar Windows'un motoruna bırakılır. Seçmek için: `--large-engine auto|darter|system`, `--large-block 16M`, `--large-read auto|cached|direct`, `--large-parallel auto|on|off`.
 
 ### Sınırlar
-- ACL ve sahip bilgisi taşınmaz; sembolik bağlantılar izlenmez, sadece sayılır. Ek veri akışları (ör. "internetten indirildi" işareti) orta ve büyük dosyalarda korunur.
-- Klasör zaman damgaları, ayna modu ve kaldığı yerden devam yok.
-- Ağ paylaşımları (SMB) test edilmedi.
+- ACL ve sahip yalnızca `--acl` ile taşınır; sembolik bağlantılar `--links` verilmedikçe izlenmez. Ek veri akışları (ör. "internetten indirildi" işareti) orta ve büyük dosyalarda korunur.
+- `--resume` yalnızca Darter'ın kendi motoruyla kopyalanan büyük dosyalarda çalışır; küçük ve orta dosyalar baştan kopyalanır.
+- Ağ paylaşımları (SMB): İngilizce bölümdeki SMB notuna bakın.
 
 ### Lisans
 [MIT](LICENSE)
