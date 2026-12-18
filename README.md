@@ -120,7 +120,7 @@ Large files, same disk and to a second disk, in one command (about 19 GB on the 
 - Symbolic links and junctions are not followed unless you ask (`--links`).
 - Folder times are copied (created, modified, accessed), as the last step of a run. Folder attributes are not.
 - `--resume` continues large files copied by Darter's own engine only; small and mid files are copied again from the start. It resumes about 8 MB before where the last run stopped (data still in a disk cache is written again). A run that is killed or loses power leaves no note and starts over.
-- Network shares (SMB): see the SMB note below.
+- Network shares (SMB): tested only through the local admin share (`\\localhost\D$`) on one machine, in all three directions (local to share, share to local, share to share) with `--verify`: no errors, and large files went through the system engine. A real network (latency, drops, other servers) is not tested yet.
 
 Darter does not change Windows Defender settings.
 
@@ -197,7 +197,7 @@ Set: 100.000 dosya × 4 KB (409,6 MB). Makine: i5-12450H, NVMe SSD, Windows 11, 
 ### Sınırlar
 - ACL ve sahip yalnızca `--acl` ile taşınır; sembolik bağlantılar `--links` verilmedikçe izlenmez. Ek veri akışları (ör. "internetten indirildi" işareti) orta ve büyük dosyalarda korunur.
 - `--resume` yalnızca Darter'ın kendi motoruyla kopyalanan büyük dosyalarda çalışır; küçük ve orta dosyalar baştan kopyalanır.
-- Ağ paylaşımları (SMB): İngilizce bölümdeki SMB notuna bakın.
+- Ağ paylaşımları (SMB): yalnızca aynı makinedeki yerel yönetici paylaşımı (`\\localhost\D$`) üzerinden üç yönde (yerelden paylaşıma, paylaşımdan yerele, paylaşımdan paylaşıma) `--verify` ile denendi: hata yok, büyük dosyalar sistem motorundan geçti. Gerçek ağ (gecikme, kopmalar, başka sunucular) henüz denenmedi.
 
 ### Lisans
 [MIT](LICENSE)
