@@ -43,6 +43,9 @@ struct Cli {
     /// Only compare SOURCE and DEST with xxh3, write nothing
     #[arg(long, conflicts_with_all = ["dry_run", "verify", "update"])]
     check: bool,
+    /// After copying, delete files and folders in DEST that are not in SOURCE (with --dry-run: only list them)
+    #[arg(long, conflicts_with = "check")]
+    mirror: bool,
     /// Print the summary as JSON (for scripts)
     #[arg(long)]
     json: bool,
@@ -186,6 +189,7 @@ fn make_opts(cli: &Cli, src: PathBuf, dst: PathBuf) -> Options {
     opts.update = cli.update;
     opts.verify = cli.verify;
     opts.links = cli.links;
+    opts.mirror = cli.mirror;
     opts.retries = cli.retries;
     opts.wait = Duration::from_secs_f64(cli.wait.max(0.0));
     opts.small_limit = cli.small_limit;

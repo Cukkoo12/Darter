@@ -21,7 +21,7 @@ pub fn scan(sh: &Shared, tx: Sender<Job>) {
         let rd = loop {
             match fs::read_dir(&sdir) {
                 Ok(rd) => break Some(rd),
-                Err(e) => match sh.fail(&sdir, &e, format!("cannot read folder: {e}"), true) {
+                Err(e) => match scan_fail(sh, &sdir, &e, format!("cannot read folder: {e}"), true) {
                     OnError::Retry => continue,
                     OnError::Skip | OnError::Cancel => break None,
                 },
@@ -34,7 +34,7 @@ pub fn scan(sh: &Shared, tx: Sender<Job>) {
             let ent = match ent {
                 Ok(e) => e,
                 Err(e) => {
-                    sh.fail(&sdir, &e, format!("cannot read folder entry: {e}"), false);
+                    scan_fail(sh, &sdir, &e, format!("cannot read folder entry: {e}"), false);
                     continue;
                 }
             };
@@ -42,7 +42,7 @@ pub fn scan(sh: &Shared, tx: Sender<Job>) {
             let ft = match ent.file_type() {
                 Ok(t) => t,
                 Err(e) => {
-                    sh.fail(&src, &e, format!("cannot read file type: {e}"), false);
+                    scan_fail(sh, &src, &e, format!("cannot read file type: {e}"), false);
                     continue;
                 }
             };
@@ -63,7 +63,7 @@ pub fn scan(sh: &Shared, tx: Sender<Job>) {
                         let m = match fs::metadata(&src) {
                             Ok(m) => m,
                             Err(e) => {
-                                sh.fail(&src, &e, format!("cannot follow link: {e}"), false);
+                                scan_fail(sh, &src, &e, format!("cannot follow link: {e}"), false);
                                 continue;
                             }
                         };
@@ -85,7 +85,7 @@ pub fn scan(sh: &Shared, tx: Sender<Job>) {
                     let made = loop {
                         match make_dir(&dst) {
                             Ok(fresh) => break Some(fresh),
-                            Err(e) => match sh.fail(&dst, &e, format!("cannot create folder: {e}"), true) {
+                            Err(e) => match scan_fail(sh, &dst, &e, format!("cannot create folder: {e}"), true) {
                                 OnError::Retry => continue,
                                 OnError::Skip | OnError::Cancel => break None,
                             },
@@ -110,7 +110,7 @@ pub fn scan(sh: &Shared, tx: Sender<Job>) {
                 let meta = match meta.map(Ok).unwrap_or_else(|| ent.metadata()) {
                     Ok(m) => m,
                     Err(e) => {
-                        sh.fail(&src, &e, format!("cannot read file info: {e}"), false);
+                        scan_fail(sh, &src, &e, format!("cannot read file info: {e}"), false);
                         continue;
                     }
                 };
@@ -120,6 +120,12 @@ pub fn scan(sh: &Shared, tx: Sender<Job>) {
             }
         }
     }
+}
+
+/// Like `Shared::fail`, and remembers that the source was not fully listed.
+fn scan_fail(sh: &Shared, path: &Path, err: &io::Error, message: String, can_retry: bool) -> OnError {
+    sh.incomplete.store(true, Ordering::Relaxed);
+    sh.fail(path, err, message, can_retry)
 }
 
 /// A link to a folder is a loop when the folder holds the one being read, or
@@ -151,7 +157,7 @@ fn copy_link(sh: &Shared, src: &Path, dst: &Path, ft: &FileType) {
     let target = match fs::read_link(src) {
         Ok(t) => t,
         Err(e) => {
-            sh.fail(src, &e, format!("cannot read link: {e}"), false);
+            scan_fail(sh, src, &e, format!("cannot read link: {e}"), false);
             return;
         }
     };
@@ -163,7 +169,7 @@ fn copy_link(sh: &Shared, src: &Path, dst: &Path, ft: &FileType) {
             Ok(false) => {
                 sh.stats.skipped.fetch_add(1, Ordering::Relaxed);
             }
-            Err(e) => match sh.fail(dst, &e, format!("cannot create link: {e}"), true) {
+            Err(e) => match scan_fail(sh, dst, &e, format!("cannot create link: {e}"), true) {
                 OnError::Retry => continue,
                 OnError::Skip | OnError::Cancel => {}
             },

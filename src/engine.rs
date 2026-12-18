@@ -43,6 +43,8 @@ pub struct Options {
     pub large_parallel: Option<bool>,
     /// What to do with symbolic links and junctions.
     pub links: Links,
+    /// After copying, delete what is in the destination but not in the source.
+    pub mirror: bool,
     pub progress: bool,
     /// Print each file in dry-run mode.
     pub list: bool,
@@ -170,6 +172,7 @@ impl Options {
             large_cached_read: None,
             large_parallel: None,
             links: Links::Skip,
+            mirror: false,
             progress: false,
             list: false,
             stats: None,
@@ -194,6 +197,8 @@ pub struct Stats {
     pub skipped: AtomicU64,
     pub symlinks: AtomicU64,
     pub dirs: AtomicU64,
+    /// Files and folders removed from the destination (mirror mode).
+    pub deleted: AtomicU64,
     pub errors: AtomicU64,
     /// Large files copied by Darter's engine / by the system engine.
     pub large_darter: AtomicU64,
@@ -227,6 +232,8 @@ pub struct Shared {
     /// Destination folders and the source folder info to give them at the end
     /// (copying files into a folder changes its time, so this runs last).
     pub dirs: Mutex<Vec<(PathBuf, Metadata)>>,
+    /// The scanner could not list something in the source (mirror then deletes nothing).
+    pub incomplete: AtomicBool,
     pub out_lock: Mutex<()>,
 }
 
@@ -245,6 +252,7 @@ impl Shared {
             errors: Mutex::new(Vec::new()),
             copied: Mutex::new(Vec::new()),
             dirs: Mutex::new(Vec::new()),
+            incomplete: AtomicBool::new(false),
             out_lock: Mutex::new(()),
         }
     }
@@ -292,6 +300,8 @@ pub struct Summary {
     pub skipped: u64,
     pub symlinks_skipped: u64,
     pub dirs_created: u64,
+    /// Files and folders removed from the destination (mirror mode).
+    pub deleted: u64,
     pub errors: Vec<ErrorItem>,
     pub seconds: f64,
     pub workers: usize,
@@ -312,6 +322,7 @@ impl Summary {
             skipped: u64::from(answer == OnError::Skip),
             symlinks_skipped: 0,
             dirs_created: 0,
+            deleted: 0,
             errors: Vec::new(),
             seconds: start.elapsed().as_secs_f64(),
             workers: 0,
@@ -368,6 +379,9 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>) -> Result<Summary> {
 
     // A single file: copy it to DEST (or into DEST if that is a folder).
     let single = src_meta.is_file();
+    if opts.mirror && (single || opts.mode == Mode::Check) {
+        bail!("--mirror needs a source folder and cannot be used with --check");
+    }
     if single {
         if dst.is_dir() {
             if let Some(name) = src.file_name() {
@@ -422,6 +436,7 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>) -> Result<Summary> {
         errors: Mutex::new(Vec::new()),
         copied: Mutex::new(Vec::new()),
         dirs: Mutex::new(Vec::new()),
+        incomplete: AtomicBool::new(false),
         out_lock: Mutex::new(()),
     });
 
@@ -470,6 +485,9 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>) -> Result<Summary> {
     for h in worker_handles {
         let _ = h.join();
     }
+    if opts.mirror && mode != Mode::Check && !single && !sh.stopped() {
+        crate::mirror::run(&sh);
+    }
     if mode == Mode::Copy && !sh.stopped() {
         apply_dir_times(&sh);
     }
@@ -494,6 +512,7 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>) -> Result<Summary> {
         skipped: s.skipped.load(Ordering::Relaxed),
         symlinks_skipped: s.symlinks.load(Ordering::Relaxed),
         dirs_created: s.dirs.load(Ordering::Relaxed),
+        deleted: s.deleted.load(Ordering::Relaxed),
         errors,
         seconds: start.elapsed().as_secs_f64(),
         workers,

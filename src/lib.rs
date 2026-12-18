@@ -6,6 +6,7 @@ pub mod copy;
 pub mod disk;
 pub mod engine;
 pub mod meta;
+pub mod mirror;
 pub mod paths;
 pub mod phone;
 pub mod report;

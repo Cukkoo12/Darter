@@ -77,6 +77,10 @@ pub fn print_text(s: &Summary) {
             s.large_darter, s.large_system
         ));
     }
+    if s.deleted > 0 {
+        let verb = if s.mode == Mode::DryRun { "would be deleted" } else { "deleted" };
+        extra.push(format!("{} {verb} from the destination", s.deleted));
+    }
     if s.verified > 0 {
         extra.push(format!("{} files verified", s.verified));
     }
@@ -114,6 +118,7 @@ pub fn to_json(s: &Summary) -> serde_json::Value {
         "skipped": s.skipped,
         "symlinks_skipped": s.symlinks_skipped,
         "dirs_created": s.dirs_created,
+        "deleted": s.deleted,
         "workers": s.workers,
         "disks": [format!("{:?}", s.disks.0), format!("{:?}", s.disks.1)],
         "verified": s.verified,
