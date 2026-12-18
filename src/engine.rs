@@ -41,6 +41,8 @@ pub struct Options {
     pub large_cached_read: Option<bool>,
     /// Several large files at the same time: None = by disk (SSD yes, HDD no).
     pub large_parallel: Option<bool>,
+    /// What to do with symbolic links and junctions.
+    pub links: Links,
     pub progress: bool,
     /// Print each file in dry-run mode.
     pub list: bool,
@@ -72,6 +74,28 @@ impl LargeEngine {
             "auto" => Some(LargeEngine::Auto),
             "darter" => Some(LargeEngine::Darter),
             "system" | "windows" => Some(LargeEngine::System),
+            _ => None,
+        }
+    }
+}
+
+/// Symbolic links and junctions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Links {
+    /// Count them, copy nothing (default).
+    Skip,
+    /// Copy what they point to (loops are cut).
+    Follow,
+    /// Recreate the link itself in the destination.
+    Copy,
+}
+
+impl Links {
+    pub fn parse(s: &str) -> Option<Links> {
+        match s.to_ascii_lowercase().as_str() {
+            "skip" => Some(Links::Skip),
+            "follow" => Some(Links::Follow),
+            "copy" => Some(Links::Copy),
             _ => None,
         }
     }
@@ -145,6 +169,7 @@ impl Options {
             large_block: None,
             large_cached_read: None,
             large_parallel: None,
+            links: Links::Skip,
             progress: false,
             list: false,
             stats: None,

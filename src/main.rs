@@ -1,5 +1,5 @@
 use clap::Parser;
-use darter::{paths::parse_size, report, shell, LargeEngine, Mode, Options};
+use darter::{paths::parse_size, report, shell, LargeEngine, Links, Mode, Options};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,6 +52,9 @@ struct Cli {
     /// Extra tries per failed file
     #[arg(long, default_value_t = 2)]
     retries: u32,
+    /// Symbolic links and junctions: skip (default), follow (copy what they point to) or copy (make the link)
+    #[arg(long, value_name = "MODE", default_value = "skip", value_parser = parse_links)]
+    links: Links,
     /// Seconds to wait between tries
     #[arg(long, default_value_t = 1.0)]
     wait: f64,
@@ -104,6 +107,10 @@ fn parse_toggle(s: &str) -> Result<Toggle, String> {
 
 fn parse_engine(s: &str) -> Result<LargeEngine, String> {
     LargeEngine::parse(s).ok_or_else(|| format!("unknown engine '{s}' (use auto, darter or system)"))
+}
+
+fn parse_links(s: &str) -> Result<Links, String> {
+    Links::parse(s).ok_or_else(|| format!("unknown links mode '{s}' (use skip, follow or copy)"))
 }
 
 fn parse_lang(s: &str) -> Result<shell::MenuLang, String> {
@@ -178,6 +185,7 @@ fn make_opts(cli: &Cli, src: PathBuf, dst: PathBuf) -> Options {
     opts.threads = cli.threads;
     opts.update = cli.update;
     opts.verify = cli.verify;
+    opts.links = cli.links;
     opts.retries = cli.retries;
     opts.wait = Duration::from_secs_f64(cli.wait.max(0.0));
     opts.small_limit = cli.small_limit;

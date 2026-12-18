@@ -14,6 +14,6 @@ pub mod verify;
 pub mod walk;
 
 pub use engine::{
-    run, Conflict, ConflictAsk, ConflictHook, ErrorAsk, ErrorHook, LargeEngine, Mode, OnError, Options,
+    run, Conflict, ConflictAsk, ConflictHook, ErrorAsk, ErrorHook, LargeEngine, Links, Mode, OnError, Options,
     Summary,
 };

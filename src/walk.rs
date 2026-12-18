@@ -1,16 +1,19 @@
 //! Scanner: walks the source tree, creates destination folders first,
 //! and queues files while it is still listing.
 
-use crate::engine::{Job, Mode, OnError, Shared};
+use crate::engine::{Job, Links, Mode, OnError, Shared};
 use crossbeam_channel::Sender;
-use std::fs;
+use std::collections::HashSet;
+use std::fs::{self, FileType, Metadata};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 pub fn scan(sh: &Shared, tx: Sender<Job>) {
     let mode = sh.opts.mode;
     let mut stack = vec![(sh.src_root.clone(), sh.dst_root.clone(), sh.dst_fresh)];
+    // Folders already entered through a link (follow mode), to cut loops.
+    let mut seen: HashSet<PathBuf> = HashSet::new();
     while let Some((sdir, ddir, fresh)) = stack.pop() {
         if sh.stopped() {
             return;
@@ -44,12 +47,39 @@ pub fn scan(sh: &Shared, tx: Sender<Job>) {
                 }
             };
             let dst = ddir.join(ent.file_name());
-            if ft.is_symlink() {
-                // Links and junctions are not followed in this version.
-                sh.stats.symlinks.fetch_add(1, Ordering::Relaxed);
-                continue;
-            }
-            if ft.is_dir() {
+            // What the entry is, after following a link when asked to.
+            let mut meta: Option<Metadata> = None;
+            let (is_dir, is_file) = if ft.is_symlink() {
+                match sh.opts.links {
+                    Links::Skip => {
+                        sh.stats.symlinks.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                    Links::Copy => {
+                        copy_link(sh, &src, &dst, &ft);
+                        continue;
+                    }
+                    Links::Follow => {
+                        let m = match fs::metadata(&src) {
+                            Ok(m) => m,
+                            Err(e) => {
+                                sh.fail(&src, &e, format!("cannot follow link: {e}"), false);
+                                continue;
+                            }
+                        };
+                        if m.is_dir() && in_a_loop(&src, &sdir, &mut seen) {
+                            sh.stats.symlinks.fetch_add(1, Ordering::Relaxed);
+                            continue;
+                        }
+                        let kind = (m.is_dir(), m.is_file());
+                        meta = Some(m);
+                        kind
+                    }
+                }
+            } else {
+                (ft.is_dir(), ft.is_file())
+            };
+            if is_dir {
                 let mut child_fresh = false;
                 if mode == Mode::Copy {
                     let made = loop {
@@ -70,14 +100,14 @@ pub fn scan(sh: &Shared, tx: Sender<Job>) {
                         None => continue,
                     }
                     // On Windows this comes from the directory listing, no extra call.
-                    if let Ok(m) = ent.metadata() {
+                    if let Some(m) = meta.take().or_else(|| ent.metadata().ok()) {
                         sh.dirs.lock().unwrap().push((dst.clone(), m));
                     }
                 }
                 stack.push((src, dst, child_fresh));
-            } else if ft.is_file() {
+            } else if is_file {
                 // On Windows this comes from the directory listing, no extra call.
-                let meta = match ent.metadata() {
+                let meta = match meta.map(Ok).unwrap_or_else(|| ent.metadata()) {
                     Ok(m) => m,
                     Err(e) => {
                         sh.fail(&src, &e, format!("cannot read file info: {e}"), false);
@@ -90,6 +120,111 @@ pub fn scan(sh: &Shared, tx: Sender<Job>) {
             }
         }
     }
+}
+
+/// A link to a folder is a loop when the folder holds the one being read, or
+/// when it was already entered through a link.
+fn in_a_loop(link: &Path, current: &Path, seen: &mut HashSet<PathBuf>) -> bool {
+    let (Ok(target), Ok(here)) = (fs::canonicalize(link), fs::canonicalize(current)) else {
+        return true;
+    };
+    here.starts_with(&target) || !seen.insert(target)
+}
+
+/// Link copy mode: makes the same link in the destination.
+fn copy_link(sh: &Shared, src: &Path, dst: &Path, ft: &FileType) {
+    match sh.opts.mode {
+        Mode::Check => {
+            sh.stats.symlinks.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        Mode::DryRun => {
+            if sh.opts.list {
+                let _g = sh.out_lock.lock().unwrap();
+                println!("{} (link)", crate::paths::rel(src, &sh.src_root).display());
+            }
+            sh.stats.files.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        Mode::Copy => {}
+    }
+    let target = match fs::read_link(src) {
+        Ok(t) => t,
+        Err(e) => {
+            sh.fail(src, &e, format!("cannot read link: {e}"), false);
+            return;
+        }
+    };
+    loop {
+        match make_link(dst, &target, ft, sh.opts.update) {
+            Ok(true) => {
+                sh.stats.files.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(false) => {
+                sh.stats.skipped.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(e) => match sh.fail(dst, &e, format!("cannot create link: {e}"), true) {
+                OnError::Retry => continue,
+                OnError::Skip | OnError::Cancel => {}
+            },
+        }
+        return;
+    }
+}
+
+/// Ok(true) = link made, Ok(false) = the same link was already there (update mode).
+/// An existing link or file in the way is replaced; a folder is never touched.
+fn make_link(dst: &Path, target: &Path, ft: &FileType, update: bool) -> io::Result<bool> {
+    if let Ok(m) = fs::symlink_metadata(dst) {
+        if m.file_type().is_symlink() {
+            if update && fs::read_link(dst).ok().as_deref() == Some(target) {
+                return Ok(false);
+            }
+            remove_link(dst, &m.file_type())?;
+        } else if m.is_file() {
+            crate::meta::clear_blocking_attrs(dst);
+            fs::remove_file(dst)?;
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "a folder with this name exists",
+            ));
+        }
+    }
+    create_link(target, dst, ft)?;
+    Ok(true)
+}
+
+#[cfg(windows)]
+fn remove_link(path: &Path, ft: &FileType) -> io::Result<()> {
+    use std::os::windows::fs::FileTypeExt;
+    if ft.is_symlink_dir() {
+        fs::remove_dir(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+#[cfg(not(windows))]
+fn remove_link(path: &Path, _ft: &FileType) -> io::Result<()> {
+    fs::remove_file(path)
+}
+
+/// Windows needs to know if the link points at a folder or a file; junctions
+/// are made as folder links (this needs Developer Mode or administrator rights).
+#[cfg(windows)]
+fn create_link(target: &Path, dst: &Path, ft: &FileType) -> io::Result<()> {
+    use std::os::windows::fs::{symlink_dir, symlink_file, FileTypeExt};
+    if ft.is_symlink_dir() {
+        symlink_dir(target, dst)
+    } else {
+        symlink_file(target, dst)
+    }
+}
+
+#[cfg(not(windows))]
+fn create_link(target: &Path, dst: &Path, _ft: &FileType) -> io::Result<()> {
+    std::os::unix::fs::symlink(target, dst)
 }
 
 /// Ok(true) = created, Ok(false) = already there.
