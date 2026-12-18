@@ -49,6 +49,9 @@ struct Cli {
     /// Also copy permissions (ACL) and, when allowed, owner and group (Windows)
     #[arg(long)]
     acl: bool,
+    /// Keep a half-copied large file when a copy stops, and go on from there next time
+    #[arg(long)]
+    resume: bool,
     /// Print the summary as JSON (for scripts)
     #[arg(long)]
     json: bool,
@@ -194,6 +197,7 @@ fn make_opts(cli: &Cli, src: PathBuf, dst: PathBuf) -> Options {
     opts.links = cli.links;
     opts.mirror = cli.mirror;
     opts.acl = cli.acl;
+    opts.resume = cli.resume;
     opts.retries = cli.retries;
     opts.wait = Duration::from_secs_f64(cli.wait.max(0.0));
     opts.small_limit = cli.small_limit;

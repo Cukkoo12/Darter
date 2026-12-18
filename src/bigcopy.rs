@@ -241,11 +241,31 @@ pub fn pipeline(
     plan: &Plan,
     added: &mut u64,
 ) -> io::Result<()> {
+    let mut written = 0;
+    pipeline_from(sh, inputs, out, len, plan, added, 0, &mut written)
+}
+
+/// Like `pipeline`, but starts at byte `start` (a multiple of `ALIGN`, below
+/// `len`) for resuming a half copy. `written` always holds the bytes from 0 up
+/// to where the target is complete in order (whole blocks only), also after an error.
+#[allow(clippy::too_many_arguments)]
+pub fn pipeline_from(
+    sh: &Shared,
+    inputs: &[File],
+    out: &File,
+    len: u64,
+    plan: &Plan,
+    added: &mut u64,
+    start: u64,
+    written: &mut u64,
+) -> io::Result<()> {
     if len == 0 {
         return Ok(());
     }
+    debug_assert!(start % ALIGN as u64 == 0 && start < len);
+    *written = start;
     let block = round_up(plan.block.max(ALIGN));
-    let nblocks = len.div_ceil(block as u64);
+    let nblocks = (len - start).div_ceil(block as u64);
     let nbuf = (plan.buffers.max(1) as u64).min(nblocks) as usize;
     if inputs.is_empty() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "no source handle"));
@@ -277,7 +297,7 @@ pub fn pipeline(
                     if i >= nblocks {
                         break;
                     }
-                    let off = i * block as u64;
+                    let off = start + i * block as u64;
                     let want = (len - off).min(block as u64) as usize;
                     let r = read_block(input, &mut buf, off, want);
                     let failed = r.is_err();
@@ -289,7 +309,7 @@ pub fn pipeline(
         }
         drop(full_tx);
         drop(free_rx);
-        let res = write_loop(sh, out, block, nblocks, full_rx, free_tx, added);
+        let res = write_loop(sh, out, block, nblocks, (start, len), full_rx, free_tx, added, written);
         if res.is_err() {
             abort.store(true, Ordering::Relaxed);
         }
@@ -298,14 +318,17 @@ pub fn pipeline(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_loop(
     sh: &Shared,
     out: &File,
     block: usize,
     nblocks: u64,
+    (start, len): (u64, u64),
     full_rx: Receiver<Filled>,
     free_tx: Sender<Buf>,
     added: &mut u64,
+    written: &mut u64,
 ) -> io::Result<()> {
     let mut pending: BTreeMap<u64, (Buf, usize)> = BTreeMap::new();
     let mut next = 0u64;
@@ -322,7 +345,8 @@ fn write_loop(
         while let Some((mut buf, n)) = pending.remove(&next) {
             let w = round_up(n);
             buf[n..w].fill(0);
-            write_all_at(out, &buf[..w], next * block as u64)?;
+            write_all_at(out, &buf[..w], start + next * block as u64)?;
+            *written = (start + (next + 1) * block as u64).min(len);
             *added += n as u64;
             sh.stats.live.fetch_add(n as u64, Ordering::Relaxed);
             let _ = free_tx.send(buf);
@@ -352,6 +376,19 @@ pub fn open_read(path: &std::path::Path, cached: bool) -> io::Result<File> {
     }
     #[cfg(not(windows))]
     let _ = cached;
+    o.open(path)
+}
+
+/// Opens a half-written target to go on writing (nothing is truncated).
+pub fn open_resume(path: &std::path::Path) -> io::Result<File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_NO_BUFFERING;
+        o.custom_flags(FILE_FLAG_NO_BUFFERING);
+    }
     o.open(path)
 }
 
@@ -534,6 +571,52 @@ mod tests {
         let out = create_write(&b, 2 << 20).unwrap();
         let mut added = 0;
         assert!(pipeline(&sh, &inputs, &out, 2 << 20, &plan, &mut added).is_err());
+    }
+
+    #[test]
+    fn pipeline_from_a_start_offset() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        let len = (3 << 20) + 123;
+        let want = data(len);
+        std::fs::write(&a, &want).unwrap();
+        // The target already holds the first MB; the rest is written from there.
+        let mut half = vec![0u8; 1 << 20];
+        half.copy_from_slice(&want[..1 << 20]);
+        std::fs::write(&b, &half).unwrap();
+        let plan = Plan::for_disks(false, false).with_block(1 << 20);
+        let sh = Shared::for_test(plan);
+        let inputs = [open_read(&a, false).unwrap(), open_read(&a, false).unwrap()];
+        let out = open_resume(&b).unwrap();
+        let (mut added, mut written) = (1u64 << 20, 0);
+        pipeline_from(&sh, &inputs, &out, len as u64, &plan, &mut added, 1 << 20, &mut written).unwrap();
+        out.set_len(len as u64).unwrap();
+        drop(out);
+        assert_eq!(written, len as u64);
+        assert_eq!(added, len as u64);
+        assert!(std::fs::read(&b).unwrap() == want);
+    }
+
+    #[test]
+    fn written_marks_the_complete_prefix_after_an_error() {
+        // The source says 2 MB but has 1 MB: blocks before the hole are written, in order.
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        let want = data(1 << 20);
+        std::fs::write(&a, &want).unwrap();
+        let block = 1u64 << 18;
+        let plan = Plan::for_disks(false, false).with_block(block);
+        let sh = Shared::for_test(plan);
+        let inputs = [open_read(&a, false).unwrap(), open_read(&a, false).unwrap()];
+        let out = create_write(&b, 2 << 20).unwrap();
+        let (mut added, mut written) = (0, 0);
+        assert!(pipeline_from(&sh, &inputs, &out, 2 << 20, &plan, &mut added, 0, &mut written).is_err());
+        drop(out);
+        assert_eq!(written % plan.block as u64, 0);
+        assert!(written <= 1 << 20);
+        let got = std::fs::read(&b).unwrap();
+        assert!(got.len() as u64 >= written);
+        assert!(got[..written as usize] == want[..written as usize]);
     }
 
     #[test]

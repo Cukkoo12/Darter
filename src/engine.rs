@@ -47,6 +47,8 @@ pub struct Options {
     pub mirror: bool,
     /// Copy permissions (DACL) and, where allowed, owner and group.
     pub acl: bool,
+    /// Keep half-copied large files and go on from there next time.
+    pub resume: bool,
     pub progress: bool,
     /// Print each file in dry-run mode.
     pub list: bool,
@@ -176,6 +178,7 @@ impl Options {
             links: Links::Skip,
             mirror: false,
             acl: false,
+            resume: false,
             progress: false,
             list: false,
             stats: None,

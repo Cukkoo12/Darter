@@ -5,7 +5,7 @@ use crate::bigcopy;
 #[cfg(windows)]
 use crate::bigcopy::Engine;
 use crate::engine::{Conflict, Job, Mode, OnError, Shared};
-use crate::{meta, paths, verify};
+use crate::{meta, paths, resume, verify};
 use crossbeam_channel::Receiver;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -278,7 +278,13 @@ fn copy_large(sh: &Shared, job: &Job) -> io::Result<u64> {
     let res = large_inner(sh, job, &tmp, &mut added);
     sh.stats.live.fetch_sub(added, Ordering::Relaxed);
     if res.is_err() {
-        let _ = fs::remove_file(&tmp);
+        // With --resume a half copy that has a note stays for the next run.
+        if !(sh.opts.resume && resume::part_path(&tmp).exists()) {
+            let _ = fs::remove_file(&tmp);
+            resume::clear(&tmp);
+        }
+    } else {
+        resume::clear(&tmp);
     }
     res
 }
@@ -290,8 +296,26 @@ fn darter_engine(sh: &Shared, job: &Job, tmp: &Path, added: &mut u64) -> io::Res
     let inputs = (0..readers)
         .map(|_| bigcopy::open_read(&job.src, sh.large.cached_read))
         .collect::<io::Result<Vec<_>>>()?;
-    let out = bigcopy::create_write(tmp, len)?;
-    bigcopy::pipeline(sh, &inputs, &out, len, &sh.large, added)?;
+    // Go on from a half copy of this very source, if asked to and there is one.
+    let from = if sh.opts.resume { resume::start(tmp, &job.meta) } else { None };
+    let out = match from {
+        Some(_) => bigcopy::open_resume(tmp)?,
+        None => {
+            resume::clear(tmp);
+            bigcopy::create_write(tmp, len)?
+        }
+    };
+    let start = from.unwrap_or(0);
+    *added = start;
+    sh.stats.live.fetch_add(start, Ordering::Relaxed);
+    let mut written = start;
+    let res = bigcopy::pipeline_from(sh, &inputs, &out, len, &sh.large, added, start, &mut written);
+    if let Err(e) = res {
+        if sh.opts.resume && written > 0 {
+            resume::save(tmp, &job.meta, written);
+        }
+        return Err(e);
+    }
     drop(inputs);
     out.set_len(len)?;
     #[cfg(windows)]
@@ -312,6 +336,8 @@ fn large_inner(sh: &Shared, job: &Job, tmp: &Path, added: &mut u64) -> io::Resul
                 return Ok(job.meta.len());
             }
             Err(e) if sh.stopped() => return Err(e),
+            // Real progress was made and saved: report the error, the retry resumes.
+            Err(e) if sh.opts.resume && resume::part_path(tmp).exists() => return Err(e),
             Err(_) => {
                 // Something this engine cannot do here: start over with the system engine.
                 sh.stats.live.fetch_sub(*added, Ordering::Relaxed);

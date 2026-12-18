@@ -11,6 +11,7 @@ pub mod mirror;
 pub mod paths;
 pub mod phone;
 pub mod report;
+pub mod resume;
 pub mod shell;
 pub mod verify;
 pub mod walk;
