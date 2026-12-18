@@ -199,6 +199,9 @@ pub struct Shared {
     pub stop: Arc<AtomicBool>,
     errors: Mutex<Vec<ErrorItem>>,
     pub copied: Mutex<Vec<(PathBuf, PathBuf)>>,
+    /// Destination folders and the source folder info to give them at the end
+    /// (copying files into a folder changes its time, so this runs last).
+    pub dirs: Mutex<Vec<(PathBuf, Metadata)>>,
     pub out_lock: Mutex<()>,
 }
 
@@ -216,6 +219,7 @@ impl Shared {
             stop: Arc::default(),
             errors: Mutex::new(Vec::new()),
             copied: Mutex::new(Vec::new()),
+            dirs: Mutex::new(Vec::new()),
             out_lock: Mutex::new(()),
         }
     }
@@ -392,6 +396,7 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>) -> Result<Summary> {
         stop,
         errors: Mutex::new(Vec::new()),
         copied: Mutex::new(Vec::new()),
+        dirs: Mutex::new(Vec::new()),
         out_lock: Mutex::new(()),
     });
 
@@ -429,11 +434,19 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>) -> Result<Summary> {
         let _ = job_tx.send(job);
         drop(job_tx);
     } else {
+        if mode == Mode::Copy {
+            if let Ok(m) = fs::metadata(&src) {
+                sh.dirs.lock().unwrap().push((dst.clone(), m));
+            }
+        }
         walk::scan(&sh, job_tx);
     }
 
     for h in worker_handles {
         let _ = h.join();
+    }
+    if mode == Mode::Copy && !sh.stopped() {
+        apply_dir_times(&sh);
     }
 
     // Optional verify pass, after every file is closed.
@@ -465,6 +478,17 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>) -> Result<Summary> {
         large_darter: s.large_darter.load(Ordering::Relaxed),
         large_system: s.large_system.load(Ordering::Relaxed),
     })
+}
+
+/// Gives the destination folders the source folders' times, deepest first so
+/// a child never changes its parent's time afterwards. Best effort: a folder
+/// that cannot be opened (for example a drive root) is left as it is.
+fn apply_dir_times(sh: &Shared) {
+    let mut dirs = std::mem::take(&mut *sh.dirs.lock().unwrap());
+    dirs.sort_by_key(|(p, _)| std::cmp::Reverse(p.components().count()));
+    for (path, meta) in dirs {
+        let _ = crate::meta::apply_dir_times(&path, &meta);
+    }
 }
 
 /// Picks the large-file engine and its block size for this run.

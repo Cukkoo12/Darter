@@ -36,6 +36,15 @@ pub fn wide_verbatim(path: &Path) -> Vec<u16> {
     out
 }
 
+/// Windows: the same as `wide_verbatim`, as a path (for std::fs calls on long paths).
+#[cfg(windows)]
+pub fn verbatim(path: &Path) -> std::path::PathBuf {
+    use std::os::windows::ffi::OsStringExt;
+    let mut w = wide_verbatim(path);
+    w.pop();
+    std::path::PathBuf::from(std::ffi::OsString::from_wide(&w))
+}
+
 /// Short name for messages: path relative to root when possible.
 pub fn rel<'a>(path: &'a Path, root: &Path) -> &'a Path {
     path.strip_prefix(root).unwrap_or(path)

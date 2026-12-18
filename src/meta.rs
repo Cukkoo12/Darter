@@ -54,6 +54,55 @@ pub fn apply(dst: &File, src: &Metadata) -> io::Result<()> {
     dst.set_permissions(src.permissions())
 }
 
+/// Give a folder the times of the source folder (created, accessed, modified).
+/// Attributes are left alone.
+#[cfg(windows)]
+pub fn apply_dir_times(dst: &std::path::Path, src: &Metadata) -> io::Result<()> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileBasicInfo, SetFileInformationByHandle, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_WRITE_ATTRIBUTES,
+    };
+    let abs = std::path::absolute(dst)?;
+    let dir = std::fs::OpenOptions::new()
+        .access_mode(FILE_WRITE_ATTRIBUTES)
+        .share_mode(7)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(crate::paths::verbatim(&abs))?;
+    let info = FILE_BASIC_INFO {
+        CreationTime: src.creation_time() as i64,
+        LastAccessTime: src.last_access_time() as i64,
+        LastWriteTime: src.last_write_time() as i64,
+        ChangeTime: 0,
+        FileAttributes: 0,
+    };
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            dir.as_raw_handle() as _,
+            FileBasicInfo,
+            &info as *const _ as *const _,
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn apply_dir_times(dst: &std::path::Path, src: &Metadata) -> io::Result<()> {
+    let mut times = std::fs::FileTimes::new();
+    if let Ok(m) = src.modified() {
+        times = times.set_modified(m);
+    }
+    if let Ok(a) = src.accessed() {
+        times = times.set_accessed(a);
+    }
+    std::fs::File::open(dst)?.set_times(times)
+}
+
 /// Make an existing destination writable again (for overwrite retries).
 /// Clears read-only (and on Windows hidden/system, which also block overwrite).
 /// Returns true if something was changed.

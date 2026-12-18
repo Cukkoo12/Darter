@@ -69,6 +69,10 @@ pub fn scan(sh: &Shared, tx: Sender<Job>) {
                         Some(false) => {}
                         None => continue,
                     }
+                    // On Windows this comes from the directory listing, no extra call.
+                    if let Ok(m) = ent.metadata() {
+                        sh.dirs.lock().unwrap().push((dst.clone(), m));
+                    }
                 }
                 stack.push((src, dst, child_fresh));
             } else if ft.is_file() {
