@@ -101,7 +101,7 @@ pub fn scan(sh: &Shared, tx: Sender<Job>) {
                     }
                     // On Windows this comes from the directory listing, no extra call.
                     if let Some(m) = meta.take().or_else(|| ent.metadata().ok()) {
-                        sh.dirs.lock().unwrap().push((dst.clone(), m));
+                        sh.dirs.lock().unwrap().push((dst.clone(), src.clone(), m));
                     }
                 }
                 stack.push((src, dst, child_fresh));

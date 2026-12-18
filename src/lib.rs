@@ -1,5 +1,6 @@
 //! Darter: fast parallel file copy.
 
+pub mod acl;
 pub mod bigcopy;
 pub mod closer;
 pub mod copy;

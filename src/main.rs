@@ -46,6 +46,9 @@ struct Cli {
     /// After copying, delete files and folders in DEST that are not in SOURCE (with --dry-run: only list them)
     #[arg(long, conflicts_with = "check")]
     mirror: bool,
+    /// Also copy permissions (ACL) and, when allowed, owner and group (Windows)
+    #[arg(long)]
+    acl: bool,
     /// Print the summary as JSON (for scripts)
     #[arg(long)]
     json: bool,
@@ -190,6 +193,7 @@ fn make_opts(cli: &Cli, src: PathBuf, dst: PathBuf) -> Options {
     opts.verify = cli.verify;
     opts.links = cli.links;
     opts.mirror = cli.mirror;
+    opts.acl = cli.acl;
     opts.retries = cli.retries;
     opts.wait = Duration::from_secs_f64(cli.wait.max(0.0));
     opts.small_limit = cli.small_limit;

@@ -122,6 +122,11 @@ fn handle(sh: &Shared, job: &Job, buf: &mut Vec<u8>) {
             Ok(Done::Copied(n)) => {
                 sh.stats.files.fetch_add(1, Ordering::Relaxed);
                 sh.stats.bytes.fetch_add(n, Ordering::Relaxed);
+                if sh.opts.acl && sh.opts.mode == Mode::Copy {
+                    if let Err(e) = crate::acl::copy(&job.src, &job.dst) {
+                        sh.error(&job.dst, format!("cannot copy permissions: {e}"));
+                    }
+                }
                 if sh.opts.verify && sh.opts.mode == Mode::Copy {
                     sh.copied
                         .lock()

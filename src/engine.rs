@@ -45,6 +45,8 @@ pub struct Options {
     pub links: Links,
     /// After copying, delete what is in the destination but not in the source.
     pub mirror: bool,
+    /// Copy permissions (DACL) and, where allowed, owner and group.
+    pub acl: bool,
     pub progress: bool,
     /// Print each file in dry-run mode.
     pub list: bool,
@@ -173,6 +175,7 @@ impl Options {
             large_parallel: None,
             links: Links::Skip,
             mirror: false,
+            acl: false,
             progress: false,
             list: false,
             stats: None,
@@ -231,7 +234,7 @@ pub struct Shared {
     pub copied: Mutex<Vec<(PathBuf, PathBuf)>>,
     /// Destination folders and the source folder info to give them at the end
     /// (copying files into a folder changes its time, so this runs last).
-    pub dirs: Mutex<Vec<(PathBuf, Metadata)>>,
+    pub dirs: Mutex<Vec<(PathBuf, PathBuf, Metadata)>>,
     /// The scanner could not list something in the source (mirror then deletes nothing).
     pub incomplete: AtomicBool,
     pub out_lock: Mutex<()>,
@@ -476,7 +479,7 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>) -> Result<Summary> {
     } else {
         if mode == Mode::Copy {
             if let Ok(m) = fs::metadata(&src) {
-                sh.dirs.lock().unwrap().push((dst.clone(), m));
+                sh.dirs.lock().unwrap().push((dst.clone(), src.clone(), m));
             }
         }
         walk::scan(&sh, job_tx);
@@ -529,8 +532,13 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>) -> Result<Summary> {
 /// that cannot be opened (for example a drive root) is left as it is.
 fn apply_dir_times(sh: &Shared) {
     let mut dirs = std::mem::take(&mut *sh.dirs.lock().unwrap());
-    dirs.sort_by_key(|(p, _)| std::cmp::Reverse(p.components().count()));
-    for (path, meta) in dirs {
+    dirs.sort_by_key(|(p, _, _)| std::cmp::Reverse(p.components().count()));
+    for (path, from, meta) in dirs {
+        if sh.opts.acl {
+            if let Err(e) = crate::acl::copy(&from, &path) {
+                sh.error(&path, format!("cannot copy permissions: {e}"));
+            }
+        }
         let _ = crate::meta::apply_dir_times(&path, &meta);
     }
 }
