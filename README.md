@@ -106,6 +106,10 @@ Large files, same disk and to a second disk, in one command (about 19 GB on the 
 ```powershell
 .\scripts\large-bench.ps1 -Disk1 C: -Disk2 D:
 ```
+To compare two builds or two settings of Darter, use `scripts/ab.ps1`: it runs every config once per round, alternating, for 7-10 rounds, and prints the median and minimum. On a machine with an active antivirus and an SSD write cache the same setting can swing from 4 s to 17 s between runs, so only trust a difference that shows in the median over many rounds and again when you repeat it.
+```powershell
+.\scripts\ab.ps1 -Tree D:\bench\A -Out E:\bench-out -Rounds 9 -Configs @('old|C:\old\darter.exe|', 'new|C:\new\darter.exe|', 'new j16|C:\new\darter.exe|-j 16')
+```
 `bench.ps1` runs each tool 3 times (interleaved), checks every result and saves a CSV. `-PauseSeconds` waits before each run so an SSD can empty its write cache. Use `-Runs`, `-Verify`, and `-RamMapPath` (cold cache, run as admin) for more. If scripts are blocked: `Set-ExecutionPolicy -Scope Process Bypass`.
 
 ### How it works
