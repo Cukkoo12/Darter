@@ -87,12 +87,13 @@ pub fn kind(_path: &Path) -> DiskKind {
 }
 
 /// Default worker count.
-/// SSD/NVMe: 8 workers (measured: 8 beat 4, 32 and 48 on 100k small files).
+/// SSD/NVMe: 16 workers (measured on 100k small files: 13% faster than 8, on one
+/// disk and across two; 32 was no faster than 16).
 /// HDD: 1 on the same disk, else 2.
 pub fn auto_workers(src: &Path, dst: &Path) -> (usize, DiskKind, DiskKind) {
     let ks = kind(src);
     let kd = kind(dst);
-    let fast = 8;
+    let fast = 16;
     let n = if ks == DiskKind::Hdd || kd == DiskKind::Hdd {
         if same_disk(src, dst) {
             1

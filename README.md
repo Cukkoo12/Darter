@@ -43,7 +43,7 @@ darter D:\src D:\dst --dry-run
 
 | Option | Description |
 |---|---|
-| `-j, --threads N` | Number of workers (default: 8 for SSD/NVMe, 1–2 for HDD) |
+| `-j, --threads N` | Number of workers (default: 16 for SSD/NVMe, 1–2 for HDD) |
 | `-u, --update` | Skip files whose size and modified time already match |
 | `--verify` | Compare every copied file with xxh3 |
 | `-n, --dry-run` | List what would be copied, write nothing |
