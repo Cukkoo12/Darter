@@ -107,3 +107,31 @@ label,round,tool,seconds,ok
 "100,000 files x 4 KB, D: to D:",9,"robocopy /MT:8",27.13,True
 "100,000 files x 4 KB, D: to D:",9,"robocopy /MT:32",23.16,True
 "100,000 files x 4 KB, D: to D:",9,"FastCopy",35.92,True
+"small4k D to D, 16 workers",1,"darter",41.8,True
+"small4k D to D, 16 workers",1,"robocopy /MT:8",41.46,True
+"small4k D to D, 16 workers",1,"robocopy /MT:32",22.95,True
+"small4k D to D, 16 workers",1,"FastCopy",40.26,True
+"small4k D to D, 16 workers",2,"robocopy /MT:8",26.31,True
+"small4k D to D, 16 workers",2,"robocopy /MT:32",22.76,True
+"small4k D to D, 16 workers",2,"FastCopy",36.08,True
+"small4k D to D, 16 workers",2,"darter",22.6,True
+"small4k D to D, 16 workers",3,"robocopy /MT:32",22.7,True
+"small4k D to D, 16 workers",3,"FastCopy",43,True
+"small4k D to D, 16 workers",3,"darter",22.09,True
+"small4k D to D, 16 workers",3,"robocopy /MT:8",31.23,True
+"small4k D to D, 16 workers",4,"FastCopy",35.79,True
+"small4k D to D, 16 workers",4,"darter",22.6,True
+"small4k D to D, 16 workers",4,"robocopy /MT:8",27.58,True
+"small4k D to D, 16 workers",4,"robocopy /MT:32",22.12,True
+"small4k D to D, 16 workers",5,"darter",21.63,True
+"small4k D to D, 16 workers",5,"robocopy /MT:8",29.92,True
+"small4k D to D, 16 workers",5,"robocopy /MT:32",22.08,True
+"small4k D to D, 16 workers",5,"FastCopy",42.33,True
+"small4k D to D, 16 workers",6,"robocopy /MT:8",25.61,True
+"small4k D to D, 16 workers",6,"robocopy /MT:32",21.79,True
+"small4k D to D, 16 workers",6,"FastCopy",35.55,True
+"small4k D to D, 16 workers",6,"darter",22.35,True
+"small4k D to D, 16 workers",7,"robocopy /MT:32",33.08,True
+"small4k D to D, 16 workers",7,"FastCopy",34.93,True
+"small4k D to D, 16 workers",7,"darter",21.64,True
+"small4k D to D, 16 workers",7,"robocopy /MT:8",26.08,True

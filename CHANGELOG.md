@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### English
+
+- **Faster with many small files:** on SSDs the default number of workers is now 16 (was 8). On 100,000 files of 4 KB this was 13% faster.
+
+### Türkçe
+
+- **Çok sayıda küçük dosyada daha hızlı:** SSD'lerde varsayılan işçi sayısı artık 16 (önceden 8). 100.000 adet 4 KB dosyada %13 daha hızlı.
+
 ## 0.7.0
 
 ### English

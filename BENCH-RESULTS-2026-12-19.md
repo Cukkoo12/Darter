@@ -36,3 +36,16 @@ Times in seconds; lower is better.
 - On two disks robocopy's median is about 0.7 s faster than Darter's; on one disk Darter's median is lower, but the ranges overlap almost completely.
 - **TeraCopy was not measured.** Its installer needs administrator approval (machine-wide install), which cannot be given while unattended, and it has no console version that waits for the copy to finish.
 - 9 rounds, one machine, antivirus on: results will differ on other hardware.
+
+## Later the same day: 16 workers by default (not in 0.7.0)
+
+Same machine and small file set, D: to D:, Darter with 16 workers by default instead of 8. 7 rounds, the starting tool rotating, same checks, all runs passed.
+
+| Tool | Median | Best | Worst | Mean | Files/s (median) |
+|---|---:|---:|---:|---:|---:|
+| Darter (16 workers) | 22.35 | 21.63 | 41.80 | 24.96 | 4,474 |
+| robocopy /MT:8 | 27.58 | 25.61 | 41.46 | 29.74 | 3,626 |
+| robocopy /MT:32 | 22.70 | 21.79 | 33.08 | 23.93 | 4,405 |
+| FastCopy | 36.08 | 34.93 | 43.00 | 38.28 | 2,772 |
+
+Darter and robocopy `/MT:32` are now level (the difference is within the run-to-run spread). Darter is about 19% faster than robocopy `/MT:8` and 38% faster than FastCopy. The worker count itself was measured with `scripts/ab.ps1`: 16 beat 8 by 13% on one disk (15 rounds) and on two (11 rounds), and 32 was no faster than 16.
