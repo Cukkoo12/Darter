@@ -10,6 +10,8 @@
   .\scripts\compare.ps1 -Src D:\bench\large -Dst E:\bench-out -Label 'large D to E' `
       -Darter .\target\release\darter.exe -FastCopy D:\tools\FastCopy\fcp.exe -Rounds 9 -Pause 10
 
+  -Flush (for big files) flushes every copied file to the disk and counts that time, so a
+  tool that leaves data in the Windows cache is not finished early; it also adds robocopy /J.
   Leave out -FastCopy to skip it. TeraCopy has no console version that waits for the
   copy to end, so it is not driven from here.
 #>
@@ -21,7 +23,8 @@ param(
     [string]$Label = (Split-Path $Src -Leaf),
     [string]$Csv,
     [int]$Rounds = 9,
-    [int]$Pause = 0
+    [int]$Pause = 0,
+    [switch]$Flush
 )
 $ErrorActionPreference = 'Stop'
 
@@ -29,11 +32,26 @@ $ErrorActionPreference = 'Stop'
 Add-Type -Namespace Win -Name Power -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint f);'
 [void][Win.Power]::SetThreadExecutionState([uint32]2147483649)   # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
 
+if ($Flush) {
+    Add-Type -TypeDefinition @'
+public static class CompareFlush {
+    public static void Tree(string dir) {
+        foreach (string f in System.IO.Directory.EnumerateFiles(dir, "*", System.IO.SearchOption.AllDirectories)) {
+            using (var fs = new System.IO.FileStream(f, System.IO.FileMode.Open, System.IO.FileAccess.Write, System.IO.FileShare.ReadWrite)) { fs.Flush(true); }
+        }
+    }
+}
+'@
+}
+
 $Src = (Resolve-Path $Src).Path.TrimEnd('\')
 $tools = [ordered]@{}
 $tools['darter'] = { & $Darter $Src $Dst -q | Out-Null; $LASTEXITCODE -eq 0 }
 $tools['robocopy /MT:8'] = { & robocopy $Src $Dst /E /MT:8 /NFL /NDL /NJH /NJS /NP | Out-Null; $LASTEXITCODE -lt 8 }
 $tools['robocopy /MT:32'] = { & robocopy $Src $Dst /E /MT:32 /NFL /NDL /NJH /NJS /NP | Out-Null; $LASTEXITCODE -lt 8 }
+if ($Flush) {
+    $tools['robocopy /J'] = { & robocopy $Src $Dst /E /J /NFL /NDL /NJH /NJS /NP | Out-Null; $LASTEXITCODE -lt 8 }
+}
 if ($FastCopy) {
     $tools['FastCopy'] = { & $FastCopy /cmd=Diff /force_close "/to=$Dst\" "$Src\*" | Out-Null; $LASTEXITCODE -eq 0 }
 }
@@ -49,13 +67,16 @@ for ($r = 1; $r -le $Rounds; $r++) {
         Remove-Item -Recurse -Force $Dst -ErrorAction SilentlyContinue
         if ($Pause -gt 0) { Start-Sleep -Seconds $Pause }
         $ok = $false
-        $t = Measure-Command { $ok = [bool](& $tools[$n]) }
+        $t = Measure-Command {
+            $ok = [bool](& $tools[$n])
+            if ($ok -and $Flush) { [CompareFlush]::Tree($Dst) }
+        }
         if ($ok -and ($r -eq 1 -or $r -eq $Rounds)) {
             & $Darter $Src $Dst --check -q | Out-Null
             $ok = ($LASTEXITCODE -eq 0) -and ((Get-ChildItem $Dst -Recurse -File | Measure-Object).Count -eq $srcFiles.Count)
         }
         $s = [math]::Round($t.TotalSeconds, 2)
-        if ($Csv) { '"{0}",{1},"{2}",{3},{4}' -f $Label, $r, $n, $s, $ok | Add-Content $Csv }
+        if ($Csv) { '"{0}",{1},"{2}",{3},{4}' -f $Label, $r, $n, $s.ToString([cultureinfo]::InvariantCulture), $ok | Add-Content $Csv }
         if (-not $ok) { Write-Warning "round $r $n FAILED or differs from the source" }
         else { $times[$n].Add($s) }
     }
@@ -63,7 +84,7 @@ for ($r = 1; $r -le $Rounds; $r++) {
 }
 Remove-Item -Recurse -Force $Dst -ErrorAction SilentlyContinue
 
-"{0}: {1:N0} files, {2:N0} MB, {3} rounds, alternating (start tool rotates)" -f $Label, $srcFiles.Count, $mb, $Rounds
+"{0}: {1:N0} files, {2:N0} MB, {3} rounds, alternating (start tool rotates){4}" -f $Label, $srcFiles.Count, $mb, $Rounds, $(if ($Flush) { ', times include flushing to disk' })
 foreach ($n in $names) {
     $v = @($times[$n] | Sort-Object)
     if ($v.Count -eq 0) { '{0,-16} no valid runs' -f $n; continue }

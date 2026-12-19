@@ -23,6 +23,9 @@ param(
     [switch]$Verify
 )
 $ErrorActionPreference = 'Stop'
+# Keep the computer awake while this runs (ends with the process).
+Add-Type -Namespace Win -Name Power -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint f);'
+[void][Win.Power]::SetThreadExecutionState([uint32]2147483649)   # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
 $bytes = (Get-ChildItem $Tree -Recurse -File | Measure-Object Length -Sum).Sum
 $list = foreach ($c in $Configs) {
     $p = $c -split '\|', 3
