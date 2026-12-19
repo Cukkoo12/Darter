@@ -1,0 +1,109 @@
+label,round,tool,seconds,ok
+"large files 3x1 GB, D: to D: (same disk)",1,"darter",30.08,True
+"large files 3x1 GB, D: to D: (same disk)",1,"robocopy /MT:8",10.86,True
+"large files 3x1 GB, D: to D: (same disk)",1,"robocopy /MT:32",23.96,True
+"large files 3x1 GB, D: to D: (same disk)",1,"FastCopy",16.26,True
+"large files 3x1 GB, D: to D: (same disk)",2,"robocopy /MT:8",1.77,True
+"large files 3x1 GB, D: to D: (same disk)",2,"robocopy /MT:32",12.51,True
+"large files 3x1 GB, D: to D: (same disk)",2,"FastCopy",14.46,True
+"large files 3x1 GB, D: to D: (same disk)",2,"darter",16.08,True
+"large files 3x1 GB, D: to D: (same disk)",3,"robocopy /MT:32",1.67,True
+"large files 3x1 GB, D: to D: (same disk)",3,"FastCopy",5.4,True
+"large files 3x1 GB, D: to D: (same disk)",3,"darter",14.63,True
+"large files 3x1 GB, D: to D: (same disk)",3,"robocopy /MT:8",6.82,True
+"large files 3x1 GB, D: to D: (same disk)",4,"FastCopy",11.42,True
+"large files 3x1 GB, D: to D: (same disk)",4,"darter",15.1,True
+"large files 3x1 GB, D: to D: (same disk)",4,"robocopy /MT:8",2.67,True
+"large files 3x1 GB, D: to D: (same disk)",4,"robocopy /MT:32",12.45,True
+"large files 3x1 GB, D: to D: (same disk)",5,"darter",1.75,True
+"large files 3x1 GB, D: to D: (same disk)",5,"robocopy /MT:8",27.4,True
+"large files 3x1 GB, D: to D: (same disk)",5,"robocopy /MT:32",24.98,True
+"large files 3x1 GB, D: to D: (same disk)",5,"FastCopy",8.07,True
+"large files 3x1 GB, D: to D: (same disk)",6,"robocopy /MT:8",31.25,True
+"large files 3x1 GB, D: to D: (same disk)",6,"robocopy /MT:32",1.74,True
+"large files 3x1 GB, D: to D: (same disk)",6,"FastCopy",21.43,True
+"large files 3x1 GB, D: to D: (same disk)",6,"darter",5.51,True
+"large files 3x1 GB, D: to D: (same disk)",7,"robocopy /MT:32",14.53,True
+"large files 3x1 GB, D: to D: (same disk)",7,"FastCopy",14.89,True
+"large files 3x1 GB, D: to D: (same disk)",7,"darter",5.55,True
+"large files 3x1 GB, D: to D: (same disk)",7,"robocopy /MT:8",12.96,True
+"large files 3x1 GB, D: to D: (same disk)",8,"FastCopy",16.69,True
+"large files 3x1 GB, D: to D: (same disk)",8,"darter",9.03,True
+"large files 3x1 GB, D: to D: (same disk)",8,"robocopy /MT:8",2.81,True
+"large files 3x1 GB, D: to D: (same disk)",8,"robocopy /MT:32",3.77,True
+"large files 3x1 GB, D: to D: (same disk)",9,"darter",2.87,True
+"large files 3x1 GB, D: to D: (same disk)",9,"robocopy /MT:8",12.16,True
+"large files 3x1 GB, D: to D: (same disk)",9,"robocopy /MT:32",1.74,True
+"large files 3x1 GB, D: to D: (same disk)",9,"FastCopy",15.08,True
+"large files 3x1 GB, D: to C: (two disks)",1,"darter",7.46,True
+"large files 3x1 GB, D: to C: (two disks)",1,"robocopy /MT:8",15.5,True
+"large files 3x1 GB, D: to C: (two disks)",1,"robocopy /MT:32",1.5,True
+"large files 3x1 GB, D: to C: (two disks)",1,"FastCopy",4.13,True
+"large files 3x1 GB, D: to C: (two disks)",2,"robocopy /MT:8",6.68,True
+"large files 3x1 GB, D: to C: (two disks)",2,"robocopy /MT:32",1.52,True
+"large files 3x1 GB, D: to C: (two disks)",2,"FastCopy",13.7,True
+"large files 3x1 GB, D: to C: (two disks)",2,"darter",3.94,True
+"large files 3x1 GB, D: to C: (two disks)",3,"robocopy /MT:32",3.37,True
+"large files 3x1 GB, D: to C: (two disks)",3,"FastCopy",13.41,True
+"large files 3x1 GB, D: to C: (two disks)",3,"darter",4.04,True
+"large files 3x1 GB, D: to C: (two disks)",3,"robocopy /MT:8",3.3,True
+"large files 3x1 GB, D: to C: (two disks)",4,"FastCopy",3.73,True
+"large files 3x1 GB, D: to C: (two disks)",4,"darter",5.94,True
+"large files 3x1 GB, D: to C: (two disks)",4,"robocopy /MT:8",3.2,True
+"large files 3x1 GB, D: to C: (two disks)",4,"robocopy /MT:32",5.5,True
+"large files 3x1 GB, D: to C: (two disks)",5,"darter",4.77,True
+"large files 3x1 GB, D: to C: (two disks)",5,"robocopy /MT:8",3.22,True
+"large files 3x1 GB, D: to C: (two disks)",5,"robocopy /MT:32",3.38,True
+"large files 3x1 GB, D: to C: (two disks)",5,"FastCopy",5.13,True
+"large files 3x1 GB, D: to C: (two disks)",6,"robocopy /MT:8",6.24,True
+"large files 3x1 GB, D: to C: (two disks)",6,"robocopy /MT:32",3.82,True
+"large files 3x1 GB, D: to C: (two disks)",6,"FastCopy",3.35,True
+"large files 3x1 GB, D: to C: (two disks)",6,"darter",3.54,True
+"large files 3x1 GB, D: to C: (two disks)",7,"robocopy /MT:32",5.15,True
+"large files 3x1 GB, D: to C: (two disks)",7,"FastCopy",3.35,True
+"large files 3x1 GB, D: to C: (two disks)",7,"darter",3.55,True
+"large files 3x1 GB, D: to C: (two disks)",7,"robocopy /MT:8",5.68,True
+"large files 3x1 GB, D: to C: (two disks)",8,"FastCopy",6.07,True
+"large files 3x1 GB, D: to C: (two disks)",8,"darter",3.4,True
+"large files 3x1 GB, D: to C: (two disks)",8,"robocopy /MT:8",3.33,True
+"large files 3x1 GB, D: to C: (two disks)",8,"robocopy /MT:32",4.66,True
+"large files 3x1 GB, D: to C: (two disks)",9,"darter",6.39,True
+"large files 3x1 GB, D: to C: (two disks)",9,"robocopy /MT:8",1.46,True
+"large files 3x1 GB, D: to C: (two disks)",9,"robocopy /MT:32",1.61,True
+"large files 3x1 GB, D: to C: (two disks)",9,"FastCopy",5.75,True
+"100,000 files x 4 KB, D: to D:",1,"darter",38.23,True
+"100,000 files x 4 KB, D: to D:",1,"robocopy /MT:8",29.28,True
+"100,000 files x 4 KB, D: to D:",1,"robocopy /MT:32",22.31,True
+"100,000 files x 4 KB, D: to D:",1,"FastCopy",35.5,True
+"100,000 files x 4 KB, D: to D:",2,"robocopy /MT:8",26.4,True
+"100,000 files x 4 KB, D: to D:",2,"robocopy /MT:32",22.79,True
+"100,000 files x 4 KB, D: to D:",2,"FastCopy",43.89,True
+"100,000 files x 4 KB, D: to D:",2,"darter",24.74,True
+"100,000 files x 4 KB, D: to D:",3,"robocopy /MT:32",23.15,True
+"100,000 files x 4 KB, D: to D:",3,"FastCopy",42.83,True
+"100,000 files x 4 KB, D: to D:",3,"darter",35.3,True
+"100,000 files x 4 KB, D: to D:",3,"robocopy /MT:8",26.44,True
+"100,000 files x 4 KB, D: to D:",4,"FastCopy",36.1,True
+"100,000 files x 4 KB, D: to D:",4,"darter",25.01,True
+"100,000 files x 4 KB, D: to D:",4,"robocopy /MT:8",26.41,True
+"100,000 files x 4 KB, D: to D:",4,"robocopy /MT:32",23.13,True
+"100,000 files x 4 KB, D: to D:",5,"darter",23.51,True
+"100,000 files x 4 KB, D: to D:",5,"robocopy /MT:8",30.47,True
+"100,000 files x 4 KB, D: to D:",5,"robocopy /MT:32",22.74,True
+"100,000 files x 4 KB, D: to D:",5,"FastCopy",41.38,True
+"100,000 files x 4 KB, D: to D:",6,"robocopy /MT:8",27.29,True
+"100,000 files x 4 KB, D: to D:",6,"robocopy /MT:32",23.32,True
+"100,000 files x 4 KB, D: to D:",6,"FastCopy",48.94,True
+"100,000 files x 4 KB, D: to D:",6,"darter",24.64,True
+"100,000 files x 4 KB, D: to D:",7,"robocopy /MT:32",32.74,True
+"100,000 files x 4 KB, D: to D:",7,"FastCopy",41.98,True
+"100,000 files x 4 KB, D: to D:",7,"darter",23.67,True
+"100,000 files x 4 KB, D: to D:",7,"robocopy /MT:8",26.85,True
+"100,000 files x 4 KB, D: to D:",8,"FastCopy",36.77,True
+"100,000 files x 4 KB, D: to D:",8,"darter",25.34,True
+"100,000 files x 4 KB, D: to D:",8,"robocopy /MT:8",32.3,True
+"100,000 files x 4 KB, D: to D:",8,"robocopy /MT:32",23.35,True
+"100,000 files x 4 KB, D: to D:",9,"darter",23.56,True
+"100,000 files x 4 KB, D: to D:",9,"robocopy /MT:8",27.13,True
+"100,000 files x 4 KB, D: to D:",9,"robocopy /MT:32",23.16,True
+"100,000 files x 4 KB, D: to D:",9,"FastCopy",35.92,True
