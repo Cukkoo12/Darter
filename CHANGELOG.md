@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.2
+
+### English
+
+- **Right-click menu only where pasting works:** "Paste into this folder with Darter" no longer shows on zip or rar files, the Recycle Bin, This PC or libraries. It still shows on folders and drives. It is also meant to stay on folders on a phone, but that was not tried with a phone in this version.
+
+### Türkçe
+
+- **Sağ tık menüsü yalnızca yapıştırılabilen yerlerde:** "Darter ile bu klasöre yapıştır" artık zip ya da rar dosyalarında, Geri Dönüşüm Kutusu'nda, Bu bilgisayar'da ve kitaplıklarda görünmüyor. Klasörlerde ve sürücülerde görünmeye devam ediyor. Telefondaki klasörlerde de kalacak şekilde ayarlandı, ama bu sürümde bir telefonla denenmedi.
+
 ## 0.7.1
 
 ### English

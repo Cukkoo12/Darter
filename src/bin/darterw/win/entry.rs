@@ -27,7 +27,11 @@ pub fn main() -> i32 {
                 return 2;
             }
             Err(e) => {
-                message_box(&e, "Darter", MB_OK | MB_ICONWARNING);
+                let msg = text.t(
+                    "Buraya yapıştırılamaz. Bir klasöre, sürücüye ya da telefondaki bir klasöre sağ tıklayın.",
+                    "Cannot paste here. Right-click a folder, a drive or a folder on a phone.",
+                );
+                message_box(&format!("{msg}\n\n({e})"), "Darter", MB_OK | MB_ICONINFORMATION);
                 return 2;
             }
         },

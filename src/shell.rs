@@ -215,17 +215,24 @@ pub fn menu_labels(lang: MenuLang) -> [&'static str; 2] {
 /// Registry keys of the menu entries, under HKCU\Software\Classes, with the
 /// arguments Explorer passes to darterw.
 #[cfg(windows)]
-const KEYS: [(&str, &str); 2] = [
+const KEYS: [(&str, &str); 4] = [
     // Right-click on empty space inside a folder.
     (r"Directory\Background\shell\Darter", r#"--paste "%V""#),
-    // Right-click on a folder, a drive, or a folder on a phone. "Folder" covers folders that are
-    // not on a disk too (a phone's), and %I passes the item itself, which works for both.
-    (r"Folder\shell\Darter", "--paste-item %I"),
+    // Right-click on a folder or a drive.
+    (r"Directory\shell\Darter", r#"--paste "%1""#),
+    (r"Drive\shell\Darter", r#"--paste "%1""#),
+    // Right-click on a folder on a phone, which is neither of the above. %I passes the item itself.
+    (PHONE_KEY, "--paste-item %I"),
 ];
 
-/// Entries older versions added (replaced by the Folder one).
+/// "Folder" is the only class a phone's folders have, but it also covers zip and rar files, the
+/// Recycle Bin, This PC and libraries: `PHONE_ONLY` hides the entry everywhere but on a phone.
 #[cfg(windows)]
-const OLD_KEYS: [&str; 2] = [r"Directory\shell\Darter", r"Drive\shell\Darter"];
+const PHONE_KEY: &str = r"Folder\shell\Darter";
+
+/// Matches items inside a portable device by the device class ID in their parsing name.
+#[cfg(windows)]
+const PHONE_ONLY: &str = r#"System.ParsingPath:~="{6ac27878-a6fa-4155-ba85-f98f491d4f33}""#;
 
 #[cfg(windows)]
 fn reg(args: &[&str]) -> Result<(), String> {
@@ -251,16 +258,20 @@ pub fn install_menu(lang: MenuLang) -> Result<PathBuf, String> {
     let windowed = runner.is_file();
     let runner = if windowed { runner } else { exe.clone() };
     let runner_s = runner.display().to_string();
-    for key in OLD_KEYS {
-        let _ = reg(&["delete", &format!(r"HKCU\Software\Classes\{key}"), "/f"]);
-    }
-    let mut keys = KEYS;
-    if !windowed {
-        // Only darterw reads %I; the console version gets folders on a disk the old way.
-        keys[1] = (OLD_KEYS[0], r#"--paste "%1""#);
-    }
-    for ((key, arg), label) in keys.into_iter().zip(menu_labels(lang)) {
+    // Start clean: nothing an older version wrote may stay behind.
+    uninstall_menu()?;
+    let [background, on_folder] = menu_labels(lang);
+    for (i, (key, arg)) in KEYS.into_iter().enumerate() {
+        // Only darterw reads %I, so the console version gets no phone entry.
+        if key == PHONE_KEY && !windowed {
+            continue;
+        }
+        let label = if i == 0 { background } else { on_folder };
         let base = format!(r"HKCU\Software\Classes\{key}");
+        if key == PHONE_KEY {
+            // First, so the entry never exists without its limit.
+            reg(&["add", &base, "/v", "AppliesTo", "/d", PHONE_ONLY, "/f"])?;
+        }
         reg(&["add", &base, "/ve", "/d", label, "/f"])?;
         // Older versions set only the default value; MUIVerb wins over it if
         // some other tool wrote one, so keep both the same.
@@ -274,7 +285,7 @@ pub fn install_menu(lang: MenuLang) -> Result<PathBuf, String> {
 
 #[cfg(windows)]
 pub fn uninstall_menu() -> Result<(), String> {
-    for key in KEYS.iter().map(|(k, _)| *k).chain(OLD_KEYS) {
+    for (key, _) in KEYS {
         // A key that is not there is fine.
         let _ = reg(&["delete", &format!(r"HKCU\Software\Classes\{key}"), "/f"]);
     }

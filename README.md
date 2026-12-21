@@ -25,7 +25,7 @@ Darter copies a folder tree to a destination, built to be fast on folders with t
 - Installer with no admin rights needed; menu in English or Turkish
 
 ### Install
-1. Download `Darter-Setup-0.7.1.exe` from [Releases](../../releases) and run it.
+1. Download `Darter-Setup-0.7.2.exe` from [Releases](../../releases) and run it.
 2. Pick what you want: PATH entry, right-click menu, Start menu shortcut.
 3. Open a new terminal and run `darter --help`.
 
@@ -135,7 +135,7 @@ cargo test
 ```
 Cross-compile from Linux: `rustup target add x86_64-pc-windows-gnu`, install mingw-w64, then `cargo build --release --target x86_64-pc-windows-gnu`.
 
-Installer (needs NSIS): `./installer/build-installer.sh`, or on Windows `makensis -DVERSION=0.7.1 installer\darter.nsi`.
+Installer (needs NSIS): `./installer/build-installer.sh`, or on Windows `makensis -DVERSION=0.7.2 installer\darter.nsi`.
 
 ### License
 [MIT](LICENSE)
@@ -156,7 +156,7 @@ Darter bir klasör ağacını hedefe kopyalar; binlerce küçük dosyalı klasö
 - Yönetici izni istemeyen kurulum; menü Türkçe veya İngilizce
 
 ### Kurulum
-1. [Releases](../../releases) sayfasından `Darter-Setup-0.7.1.exe`'yi indirip çalıştırın.
+1. [Releases](../../releases) sayfasından `Darter-Setup-0.7.2.exe`'yi indirip çalıştırın.
 2. İstediklerinizi seçin: PATH, sağ tık menüsü, Başlat menüsü kısayolu.
 3. Yeni bir terminal açıp `darter --help` yazın.
 
