@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
 
 ### English
 
@@ -8,6 +8,7 @@
 - **Big files that change while they wait** are copied with their current size and times. A file that had grown since it was listed could be cut off before.
 - **Too little free space** is reported as soon as the source is counted, not when the disk is full. Only for a new destination on a local NTFS, exFAT or FAT volume.
 - **The PC stays awake** while something is copied. The screen can still turn off.
+- **No extra files needed:** Darter now also starts on a PC without the Microsoft Visual C++ runtime (`vcruntime140.dll`).
 
 ### Türkçe
 
@@ -15,6 +16,7 @@
 - **Beklerken değişen büyük dosyalar** o anki boyutu ve zamanlarıyla kopyalanıyor. Listelendikten sonra büyüyen bir dosyanın sonu önceden eksik kalabiliyordu.
 - **Yetersiz boş alan**, disk dolunca değil, kaynak sayılır sayılmaz bildiriliyor. Yalnızca yerel bir NTFS, exFAT ya da FAT sürücüsündeki yeni hedefler için.
 - **Bilgisayar kopya sürerken uykuya geçmiyor.** Ekran yine kapanabilir.
+- **Ek dosya gerekmiyor:** Darter artık Microsoft Visual C++ çalışma dosyası (`vcruntime140.dll`) olmayan bilgisayarda da açılıyor.
 
 ## 0.7.2
 
