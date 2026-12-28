@@ -183,6 +183,7 @@ pub fn main() -> i32 {
     let err_asker = Arc::new(ErrAsker::default());
     if !pull.is_empty() {
         std::thread::spawn(move || {
+            let _awake = darter::awake::Awake::new();
             copy_from_phone(&pull, &dest, &err_asker);
             let a = app();
             a.done.store(true, Ordering::Relaxed);
@@ -192,6 +193,7 @@ pub fn main() -> i32 {
     }
     if let Some(target) = phone {
         std::thread::spawn(move || {
+            let _awake = darter::awake::Awake::new();
             copy_to_phone(&target, &items, &err_asker);
             let a = app();
             a.done.store(true, Ordering::Relaxed);

@@ -1,6 +1,7 @@
 //! Darter: fast parallel file copy.
 
 pub mod acl;
+pub mod awake;
 pub mod bigcopy;
 pub mod closer;
 pub mod copy;
@@ -10,9 +11,11 @@ pub mod meta;
 pub mod mirror;
 pub mod paths;
 pub mod phone;
+pub mod queue;
 pub mod report;
 pub mod resume;
 pub mod shell;
+pub mod space;
 pub mod verify;
 pub mod walk;
 

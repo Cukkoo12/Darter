@@ -61,6 +61,11 @@ pub(super) fn needs_admin(err: &std::io::Error) -> bool {
 
 /// Windows' own message for the error, without the " (os error 5)" tail.
 pub(super) fn error_text(err: &std::io::Error) -> String {
+    if let Some(e) = err.get_ref().and_then(|e| e.downcast_ref::<darter::space::NoSpace>()) {
+        if app().text.tr {
+            return format!("Hedefte yeterli yer yok. Gereken: {} MB, boş: {} MB", e.needed_mb(), e.free_mb());
+        }
+    }
     let s = err.to_string();
     match s.rfind(" (os error ") {
         Some(i) => s[..i].trim().to_string(),

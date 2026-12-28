@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### English
+
+- **Faster with many folders:** on SSDs the workers now copy into different folders at the same time instead of all into one. In a test with 8,000 small files in 100 folders this took about 40% less time on one disk and about a quarter less between two disks. Files in a single folder take as long as before.
+- **Big files that change while they wait** are copied with their current size and times. A file that had grown since it was listed could be cut off before.
+- **Too little free space** is reported as soon as the source is counted, not when the disk is full. Only for a new destination on a local NTFS, exFAT or FAT volume.
+- **The PC stays awake** while something is copied. The screen can still turn off.
+
+### Türkçe
+
+- **Çok klasörde daha hızlı:** SSD'lerde işçiler artık hepsi aynı klasöre değil, aynı anda farklı klasörlere kopyalıyor. 100 klasörde 8.000 küçük dosyalı bir denemede aynı diskte yaklaşık %40, iki disk arasında yaklaşık dörtte bir daha kısa sürdü. Tek klasördeki dosyaların süresi değişmedi.
+- **Beklerken değişen büyük dosyalar** o anki boyutu ve zamanlarıyla kopyalanıyor. Listelendikten sonra büyüyen bir dosyanın sonu önceden eksik kalabiliyordu.
+- **Yetersiz boş alan**, disk dolunca değil, kaynak sayılır sayılmaz bildiriliyor. Yalnızca yerel bir NTFS, exFAT ya da FAT sürücüsündeki yeni hedefler için.
+- **Bilgisayar kopya sürerken uykuya geçmiyor.** Ekran yine kapanabilir.
+
 ## 0.7.2
 
 ### English

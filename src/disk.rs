@@ -170,6 +170,21 @@ fn disk_number(_letter: char) -> Option<u32> {
     None
 }
 
+/// Free bytes on the volume of a folder, for this user (quotas count).
+#[cfg(windows)]
+pub fn free_space(folder: &Path) -> Option<u64> {
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let w = crate::paths::wide_verbatim(folder);
+    let mut free = 0u64;
+    let ok = unsafe { GetDiskFreeSpaceExW(w.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
+    (ok != 0).then_some(free)
+}
+
+#[cfg(not(windows))]
+pub fn free_space(_folder: &Path) -> Option<u64> {
+    None
+}
+
 /// True for a local disk (internal or USB) with NTFS or FAT/exFAT, where
 /// Darter's large-file engine is used. Network shares keep the system engine
 /// (it can copy on the server side) and so does ReFS / Dev Drive (block

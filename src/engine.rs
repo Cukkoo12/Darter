@@ -1,7 +1,8 @@
 //! Pipeline: scanner -> job queue -> copy workers.
 
 use crate::bigcopy::{Engine, Plan};
-use crate::{copy, disk, verify, walk};
+use crate::queue::Queue;
+use crate::{awake, copy, disk, space, verify, walk};
 use anyhow::{bail, Context, Result};
 use crossbeam_channel::bounded;
 use std::fs::{self, Metadata};
@@ -233,6 +234,10 @@ pub struct Shared {
     pub large_gate: Mutex<()>,
     pub stats: Arc<Stats>,
     pub stop: Arc<AtomicBool>,
+    /// This run ends because the destination is too small (others may go on).
+    pub no_space: AtomicBool,
+    /// Someone is being asked about the free space: no new files meanwhile.
+    pub asking_space: AtomicBool,
     errors: Mutex<Vec<ErrorItem>>,
     pub copied: Mutex<Vec<(PathBuf, PathBuf)>>,
     /// Destination folders and the source folder info to give them at the end
@@ -255,6 +260,8 @@ impl Shared {
             large_gate: Mutex::new(()),
             stats: Arc::default(),
             stop: Arc::default(),
+            no_space: AtomicBool::new(false),
+            asking_space: AtomicBool::new(false),
             errors: Mutex::new(Vec::new()),
             copied: Mutex::new(Vec::new()),
             dirs: Mutex::new(Vec::new()),
@@ -294,7 +301,12 @@ impl Shared {
     }
 
     pub fn stopped(&self) -> bool {
-        self.stop.load(Ordering::Relaxed)
+        self.stop.load(Ordering::Relaxed) || self.no_space.load(Ordering::Relaxed)
+    }
+    pub fn wait_while_asking(&self) {
+        while self.asking_space.load(Ordering::Relaxed) && !self.stopped() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
 
@@ -368,6 +380,7 @@ fn ask_root(opts: &Options, stop: &AtomicBool, path: &Path, err: &io::Error) -> 
 
 pub fn run(opts: Options, stop: Arc<AtomicBool>) -> Result<Summary> {
     let start = Instant::now();
+    let _awake = awake::Awake::new();
     let src = std::path::absolute(&opts.src).context("bad source path")?;
     let mut dst = std::path::absolute(&opts.dst).context("bad destination path")?;
     let src_meta = loop {
@@ -439,6 +452,8 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>) -> Result<Summary> {
         large_gate: Mutex::new(()),
         stats: opts.stats.clone().unwrap_or_default(),
         stop,
+        no_space: AtomicBool::new(false),
+        asking_space: AtomicBool::new(false),
         errors: Mutex::new(Vec::new()),
         copied: Mutex::new(Vec::new()),
         dirs: Mutex::new(Vec::new()),
@@ -446,16 +461,33 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>) -> Result<Summary> {
         out_lock: Mutex::new(()),
     });
 
-    let (job_tx, job_rx) = bounded::<Job>(workers * 64);
+    // Before anything is written: where the free space can be compared at all.
+    // (A half copy to go on with already holds a part of the space.)
+    let new = if single { !dst.exists() && !opts.resume } else { dst_fresh };
+    let free = if mode == Mode::Copy && new { space::free_for(&sh) } else { None };
+    if let (true, Some(free)) = (single, free) {
+        space::check(&sh, src_meta.len(), free);
+    }
+
+    // On a hard disk the heads would jump between the folders.
+    let hdd = ks == disk::DiskKind::Hdd || kd == disk::DiskKind::Hdd;
+    let jobs = Arc::new(Queue::new(workers * 64, !hdd));
 
     // Copy workers.
     let mut worker_handles = Vec::new();
     for _ in 0..workers {
-        let rx = job_rx.clone();
+        let jobs = jobs.clone();
         let sh = sh.clone();
-        worker_handles.push(std::thread::spawn(move || copy::worker(&sh, rx)));
+        worker_handles.push(std::thread::spawn(move || copy::worker(&sh, &jobs)));
     }
-    drop(job_rx);
+
+    // Counts next to the copy, which does not wait for it.
+    let count_stop = Arc::new(AtomicBool::new(false));
+    let counter = free.filter(|_| !single).map(|free| {
+        let sh = sh.clone();
+        let stop = count_stop.clone();
+        std::thread::spawn(move || space::count_and_check(&sh, free, &stop))
+    });
 
     // Progress line.
     let done = Arc::new(AtomicBool::new(false));
@@ -477,19 +509,23 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>) -> Result<Summary> {
             meta: src_meta,
             fresh: !dst.exists(),
         };
-        let _ = job_tx.send(job);
-        drop(job_tx);
+        jobs.send(0, job);
     } else {
         if mode == Mode::Copy {
             if let Ok(m) = fs::metadata(&src) {
                 sh.dirs.lock().unwrap().push((dst.clone(), src.clone(), m));
             }
         }
-        walk::scan(&sh, job_tx);
+        walk::scan(&sh, &jobs);
     }
+    jobs.close();
 
     for h in worker_handles {
         let _ = h.join();
+    }
+    count_stop.store(true, Ordering::Relaxed);
+    if let Some(c) = counter {
+        let _ = c.join();
     }
     if opts.mirror && mode != Mode::Check && !single && !sh.stopped() {
         crate::mirror::run(&sh);
@@ -524,7 +560,7 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>) -> Result<Summary> {
         workers,
         disks: (ks, kd),
         verified,
-        cancelled: sh.stopped(),
+        cancelled: sh.stop.load(Ordering::Relaxed),
         large_darter: s.large_darter.load(Ordering::Relaxed),
         large_system: s.large_system.load(Ordering::Relaxed),
     })

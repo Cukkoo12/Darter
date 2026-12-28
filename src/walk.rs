@@ -2,14 +2,15 @@
 //! and queues files while it is still listing.
 
 use crate::engine::{Job, Links, Mode, OnError, Shared};
-use crossbeam_channel::Sender;
+use crate::queue::Queue;
 use std::collections::HashSet;
 use std::fs::{self, FileType, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
-pub fn scan(sh: &Shared, tx: Sender<Job>) {
+pub fn scan(sh: &Shared, tx: &Queue) {
+    let mut folder = 0;
     let mode = sh.opts.mode;
     let mut stack = vec![(sh.src_root.clone(), sh.dst_root.clone(), sh.dst_fresh)];
     // Folders already entered through a link (follow mode), to cut loops.
@@ -18,6 +19,7 @@ pub fn scan(sh: &Shared, tx: Sender<Job>) {
         if sh.stopped() {
             return;
         }
+        folder += 1;
         let rd = loop {
             match fs::read_dir(&sdir) {
                 Ok(rd) => break Some(rd),
@@ -114,9 +116,10 @@ pub fn scan(sh: &Shared, tx: Sender<Job>) {
                         continue;
                     }
                 };
-                if tx.send(Job { src, dst, meta, fresh }).is_err() {
+                if sh.stopped() {
                     return;
                 }
+                tx.send(folder, Job { src, dst, meta, fresh });
             }
         }
     }

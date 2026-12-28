@@ -5,8 +5,8 @@ use crate::bigcopy;
 #[cfg(windows)]
 use crate::bigcopy::Engine;
 use crate::engine::{Conflict, Job, Mode, OnError, Shared};
+use crate::queue::Queue;
 use crate::{meta, paths, resume, verify};
-use crossbeam_channel::Receiver;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -17,13 +17,18 @@ enum Done {
     Skipped,
 }
 
-pub fn worker(sh: &Shared, rx: Receiver<Job>) {
+pub fn worker(sh: &Shared, rx: &Queue) {
     let mut buf = Vec::new();
     let mut hash_buf = Vec::new();
-    for job in rx {
+    let mut last = None;
+    while let Some((folder, job)) = rx.next(last) {
+        last = Some(folder);
         if sh.stopped() {
+            // The scanner may be waiting for room.
+            rx.close();
             break;
         }
+        sh.wait_while_asking();
         let Some(job) = resolve_conflict(sh, job) else {
             continue;
         };
@@ -225,10 +230,15 @@ fn copy_one(
 /// The handle is returned open; the caller closes it.
 fn copy_small(job: &Job, buf: &mut Vec<u8>) -> io::Result<(File, u64)> {
     buf.clear();
+    let mut changed = None;
     {
         let mut f = File::open(&job.src)?;
         buf.reserve(job.meta.len() as usize);
         f.read_to_end(buf)?;
+        // Not the size that was listed: take the times it has now, too.
+        if buf.len() as u64 != job.meta.len() {
+            changed = Some(f.metadata()?);
+        }
     }
     let mut out = OpenOptions::new()
         .write(true)
@@ -236,7 +246,7 @@ fn copy_small(job: &Job, buf: &mut Vec<u8>) -> io::Result<(File, u64)> {
         .truncate(true)
         .open(&job.dst)?;
     out.write_all(buf)?;
-    meta::apply(&out, &job.meta)?;
+    meta::apply(&out, changed.as_ref().unwrap_or(&job.meta))?;
     Ok((out, buf.len() as u64))
 }
 
@@ -290,14 +300,17 @@ fn copy_large(sh: &Shared, job: &Job) -> io::Result<u64> {
 }
 
 /// Darter's engine: data, then named streams (Windows), then times and attributes.
-fn darter_engine(sh: &Shared, job: &Job, tmp: &Path, added: &mut u64) -> io::Result<()> {
-    let len = job.meta.len();
+/// Returns the bytes copied.
+fn darter_engine(sh: &Shared, job: &Job, tmp: &Path, added: &mut u64) -> io::Result<u64> {
     let readers = sh.large.readers.clamp(1, 8);
     let inputs = (0..readers)
         .map(|_| bigcopy::open_read(&job.src, sh.large.cached_read))
         .collect::<io::Result<Vec<_>>>()?;
+    // Size and times as they are now: the file may have grown since it was listed.
+    let meta = inputs[0].metadata()?;
+    let len = meta.len();
     // Go on from a half copy of this very source, if asked to and there is one.
-    let from = if sh.opts.resume { resume::start(tmp, &job.meta) } else { None };
+    let from = if sh.opts.resume { resume::start(tmp, &meta) } else { None };
     let out = match from {
         Some(_) => bigcopy::open_resume(tmp)?,
         None => {
@@ -312,7 +325,7 @@ fn darter_engine(sh: &Shared, job: &Job, tmp: &Path, added: &mut u64) -> io::Res
     let res = bigcopy::pipeline_from(sh, &inputs, &out, len, &sh.large, added, start, &mut written);
     if let Err(e) = res {
         if sh.opts.resume && written > 0 {
-            resume::save(tmp, &job.meta, written);
+            resume::save(tmp, &meta, written);
         }
         return Err(e);
     }
@@ -320,8 +333,8 @@ fn darter_engine(sh: &Shared, job: &Job, tmp: &Path, added: &mut u64) -> io::Res
     out.set_len(len)?;
     #[cfg(windows)]
     bigcopy::win::copy_streams(&job.src, tmp)?;
-    meta::apply(&out, &job.meta)?;
-    Ok(())
+    meta::apply(&out, &meta)?;
+    Ok(len)
 }
 
 #[cfg(windows)]
@@ -329,11 +342,11 @@ fn large_inner(sh: &Shared, job: &Job, tmp: &Path, added: &mut u64) -> io::Resul
     use windows_sys::Win32::System::WindowsProgramming::COPY_FILE_NO_BUFFERING;
     if sh.large.engine == Engine::Darter && darter_can_do(job) {
         match darter_engine(sh, job, tmp, added) {
-            Ok(()) => {
+            Ok(len) => {
                 meta::clear_blocking_attrs(&job.dst);
                 fs::rename(tmp, &job.dst)?;
                 sh.stats.large_darter.fetch_add(1, Ordering::Relaxed);
-                return Ok(job.meta.len());
+                return Ok(len);
             }
             Err(e) if sh.stopped() => return Err(e),
             // Real progress was made and saved: report the error, the retry resumes.
@@ -388,10 +401,10 @@ fn darter_can_do(job: &Job) -> bool {
 
 #[cfg(not(windows))]
 fn large_inner(sh: &Shared, job: &Job, tmp: &Path, added: &mut u64) -> io::Result<u64> {
-    darter_engine(sh, job, tmp, added)?;
+    let len = darter_engine(sh, job, tmp, added)?;
     fs::rename(tmp, &job.dst)?;
     sh.stats.large_darter.fetch_add(1, Ordering::Relaxed);
-    Ok(job.meta.len())
+    Ok(len)
 }
 
 #[cfg(windows)]
