@@ -25,7 +25,7 @@ Darter copies a folder tree to a destination, built to be fast on folders with t
 - Installer with no admin rights needed; menu in English or Turkish
 
 ### Install
-1. Download `Darter-Setup-0.8.0.exe` from [Releases](../../releases) and run it.
+1. Download `Darter-Setup-0.8.1.exe` from [Releases](../../releases) and run it.
 2. Pick what you want: PATH entry, right-click menu, Start menu shortcut.
 3. Open a new terminal and run `darter --help`.
 
@@ -138,7 +138,7 @@ cargo test
 ```
 Cross-compile from Linux: `rustup target add x86_64-pc-windows-gnu`, install mingw-w64, then `cargo build --release --target x86_64-pc-windows-gnu`.
 
-Installer (needs NSIS): `./installer/build-installer.sh`, or on Windows `makensis -DVERSION=0.8.0 installer\darter.nsi`.
+Installer (needs NSIS): `./installer/build-installer.sh`, or on Windows `makensis -DVERSION=0.8.1 installer\darter.nsi`.
 
 ### License
 [MIT](LICENSE)
@@ -159,7 +159,7 @@ Darter bir klasör ağacını hedefe kopyalar; binlerce küçük dosyalı klasö
 - Yönetici izni istemeyen kurulum; menü Türkçe veya İngilizce
 
 ### Kurulum
-1. [Releases](../../releases) sayfasından `Darter-Setup-0.8.0.exe`'yi indirip çalıştırın.
+1. [Releases](../../releases) sayfasından `Darter-Setup-0.8.1.exe`'yi indirip çalıştırın.
 2. İstediklerinizi seçin: PATH, sağ tık menüsü, Başlat menüsü kısayolu.
 3. Yeni bir terminal açıp `darter --help` yazın.
 
@@ -176,12 +176,15 @@ Yeni seçenekler:
 - `--mirror`: kopyadan sonra HEDEF'te olup KAYNAK'ta olmayan dosya ve klasörleri siler. Kaynak tam listelenemediyse ya da boşsa hiçbir şey silinmez. `--dry-run` ile yalnızca listeler (`delete: ...`).
 - `--acl`: izinleri (ACL) ve Windows izin verirse sahip ile grubu da kopyalar.
 - `--resume`: durmuş bir kopyada yarım kalan büyük dosyayı saklar (Darter'ın kendi motoru) ve kaynak değişmediyse bir sonraki çalıştırmada kaldığı yerden sürdürür. Yaklaşık 8 MB geriden başlar; kill ya da elektrik kesintisinde not kalmaz, baştan başlar.
+- `--shutdown`: her şey hatasız kopyalanınca bilgisayarı kapatır. Önce 60 saniye geri sayar; Ctrl+C iptal eder.
 - Klasör zaman damgaları artık kopyalanır (oluşturma, değiştirme, erişim; her çalıştırmanın son adımında).
 
 Çıkış kodları: `0` başarılı, `1` bazı dosyalarda hata (liste sonda), `2` başlatılamadı, `130` Ctrl+C. Hatalı bir dosya kopyayı durdurmaz.
 
 ### Sağ tık menüsü
 Explorer'da dosya ya da klasörleri Ctrl+C ile kopyalayın, hedef klasörde boş bir yere (ya da bir klasörün, Bu bilgisayar'daki bir sürücünün, örneğin USB belleğin, ya da telefondaki bir klasörün üstüne) sağ tıklayıp **Darter ile yapıştır**'ı (klasörün üstünde: **Darter ile bu klasöre yapıştır**) seçin. Kopyalama penceresi açılır; bitince kendiliğinden kapanır. Bir dosya ya da klasör kopyalanamazsa sorar: tekrar dene, atla ya da iptal (0.6.3). Yönetici izni gerekiyorsa yönetici olarak devam edebilirsiniz: Darter izinle yeniden açılır ve kalanları kopyalar, zaten kopyalanmış olanları atlar.
+
+Uzun kopyalarda pencerede **Bitince bilgisayarı kapat** kutusunu işaretleyebilirsiniz. Her şey kopyalanınca iptal edilebilen 60 saniyelik bir geri sayım başlar. Kopya iptal edildiyse, kopyalanamayan bir şey varsa ya da ekrandaki bir soru cevabınızı bekliyorsa bilgisayar açık kalır (atlamayı seçtiğiniz dosyalar hata sayılmaz). Süren başka Darter kopyaları da beklenir. Programlar zorla kapatılmaz; kaydedilmemiş işi olan bir program kapanmayı durdurabilir.
 
 Windows 11'de giriş **Daha fazla seçenek göster** altındadır. **Shift'e basılı tutup sağ tıklarsanız** tam menü doğrudan açılır.
 
