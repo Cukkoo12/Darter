@@ -2,7 +2,7 @@
 
 
 use darter::engine::{ErrorItem, Stats};
-use darter::{report::human_bytes, shell, walk};
+use darter::{report::human_bytes, shell, shutdown, walk};
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
@@ -32,6 +32,7 @@ mod window;
 mod conflict;
 mod errors;
 mod admin;
+mod off;
 
 use text::*;
 use state::*;
@@ -40,5 +41,6 @@ use window::*;
 use conflict::*;
 use errors::*;
 use admin::*;
+use off::*;
 
 pub use entry::main;

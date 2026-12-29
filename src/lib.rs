@@ -15,6 +15,7 @@ pub mod queue;
 pub mod report;
 pub mod resume;
 pub mod shell;
+pub mod shutdown;
 pub mod space;
 pub mod verify;
 pub mod walk;

@@ -8,7 +8,8 @@
 //!        Files copied in a phone folder (Ctrl+C there puts no file paths on the clipboard)
 //!        are pulled from the phone into the folder.
 //!        darterw --paste FOLDER --admin ITEM...   (run again with administrator
-//!        permission: copies ITEM... and skips what is already there unchanged)
+//!        permission: copies ITEM... and skips what is already there unchanged;
+//!        --admin-off instead of --admin also turns the PC off when done)
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 

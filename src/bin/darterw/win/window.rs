@@ -161,6 +161,22 @@ pub(super) fn create_window() -> Result<(), i32> {
             Ordering::Relaxed,
         );
 
+        const BS_AUTOCHECKBOX: u32 = 0x3;
+        H_OFF.store(
+            child(
+                "BUTTON",
+                a.text.t("Bitince bilgisayarı kapat", "Shut down the PC when done"),
+                WS_TABSTOP | BS_AUTOCHECKBOX,
+                16,
+                208,
+                330,
+                20,
+                ID_OFF,
+                font,
+            ),
+            Ordering::Relaxed,
+        );
+
         SetTimer(main, TIMER_ID, 200, None);
     }
     Ok(())
@@ -174,7 +190,11 @@ pub(super) const PBM_SETMARQUEE_MSG: u32 = WM_USER + 10;
 pub(super) unsafe extern "system" fn wnd_proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_TIMER => {
-            tick();
+            if wp == TIMER_OFF {
+                off_tick();
+            } else {
+                tick();
+            }
             0
         }
         WM_COMMAND => {
@@ -369,6 +389,11 @@ pub(super) fn finish() {
 
     // Everything copied, or the user cancelled: close like Windows does.
     if errors.is_empty() {
+        if !cancelled && off_wanted() {
+            drop(errors);
+            start_countdown();
+            return;
+        }
         a.exit_code.store(if cancelled { 130 } else { 0 }, Ordering::Relaxed);
         unsafe { DestroyWindow(h(&H_MAIN)) };
         return;
@@ -404,7 +429,7 @@ pub(super) fn finish() {
 
     unsafe {
         SendMessageW(h(&H_BAR), PBM_SETMARQUEE_MSG, 0, 0);
-        for hw in [&H_SPEED, &H_NAME, &H_LEFT, &H_ITEMS, &H_TITLE] {
+        for hw in [&H_SPEED, &H_NAME, &H_LEFT, &H_ITEMS, &H_TITLE, &H_OFF] {
             ShowWindow(h(hw), SW_HIDE);
         }
         ShowWindow(h(&H_BAR), SW_HIDE);

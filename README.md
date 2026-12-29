@@ -55,6 +55,7 @@ darter D:\src D:\dst --dry-run
 | `--mirror` | After copying, delete files and folders in DEST that are not in SOURCE. Nothing is deleted if the source could not be listed completely or is empty. With `--dry-run` it only lists them (`delete: ...`) |
 | `--acl` | Also copy permissions (ACL) and, when Windows allows it, owner and group |
 | `--resume` | Keep a half-copied large file (Darter's engine) when a copy stops, and go on from there next time if the source is unchanged |
+| `--shutdown` | Turn the PC off when everything was copied without errors. It counts down 60 seconds first; Ctrl+C cancels |
 | `--paste FOLDER` | Paste what was copied in Explorer (Ctrl+C) into a folder |
 | `--install-menu` / `--uninstall-menu` | Add or remove the right-click menu (current user, no admin) |
 | `--menu-lang tr\|en` | Menu language (default: Windows language) |
@@ -71,6 +72,8 @@ Folder timestamps are now copied; added `--links`, `--mirror`, `--acl` and `--re
 
 ### Right-click menu
 Copy files or folders in Explorer with Ctrl+C, right-click empty space in the target folder (or a folder, a drive in This PC such as a USB stick, or a phone folder) and pick **Paste with Darter** (on a folder: **Paste into this folder with Darter**). A copy window opens; it closes by itself when done. When a file or folder cannot be copied, it asks: try again, skip it, or cancel (0.6.3). If it needs administrator permission, you can continue as administrator: Darter opens again with permission and copies what is left, skipping what is already there.
+
+Tick **Shut down the PC when done** in the copy window for a long copy. When everything has been copied, a 60-second countdown starts, which you can cancel. The PC stays on when the copy was cancelled, when something could not be copied, or while a question is waiting for your answer (files you choose to skip do not count as errors). It also waits for other Darter copies that are still going on. Programs are not closed by force, so one with unsaved work can hold up the shutdown.
 
 On Windows 11 the entry is under **Show more options**. **Hold Shift while you right-click** to open the full menu directly.
 

@@ -1,5 +1,5 @@
 use clap::Parser;
-use darter::{paths::parse_size, report, shell, LargeEngine, Links, Mode, Options};
+use darter::{paths::parse_size, report, shell, shutdown, LargeEngine, Links, Mode, Options};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,6 +52,9 @@ struct Cli {
     /// Keep a half-copied large file when a copy stops, and go on from there next time
     #[arg(long)]
     resume: bool,
+    /// Turn the PC off when everything was copied without errors (60 seconds to cancel with Ctrl+C)
+    #[arg(long, conflicts_with_all = ["dry_run", "check", "install_menu"])]
+    shutdown: bool,
     /// Print the summary as JSON (for scripts)
     #[arg(long)]
     json: bool,
@@ -170,6 +173,9 @@ fn main() {
     if let Some(dest) = cli.paste.clone() {
         let dest = shell::fix_explorer_dir(&dest);
         let code = paste(&cli, &dest, &stop);
+        if cli.shutdown && shutdown_after(code, &stop) {
+            std::process::exit(code);
+        }
         if std::io::stdin().is_terminal() {
             eprintln!("\nPress Enter to close.");
             let mut line = String::new();
@@ -179,7 +185,61 @@ fn main() {
     }
 
     let opts = make_opts(&cli, cli.source.clone().unwrap(), cli.dest.clone().unwrap());
-    std::process::exit(run_one(&cli, opts, &stop));
+    let code = run_one(&cli, opts, &stop);
+    if cli.shutdown {
+        shutdown_after(code, &stop);
+    }
+    std::process::exit(code);
+}
+
+/// Counts down and turns the PC off. true = Windows was asked to shut down.
+fn shutdown_after(code: i32, stop: &AtomicBool) -> bool {
+    if code != 0 {
+        eprintln!("\nNot shutting down: not everything was copied.");
+        return false;
+    }
+    let mut count = shutdown::Countdown::new();
+    let mut waiting = false;
+    let mut told = false;
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            eprintln!("\nShutdown cancelled.");
+            return false;
+        }
+        match count.step() {
+            shutdown::Step::Waiting => {
+                if !waiting {
+                    eprintln!("\nWaiting for another Darter copy before shutting down (Ctrl+C to cancel)...");
+                }
+                (waiting, told) = (true, false);
+            }
+            shutdown::Step::Left(n) => {
+                // One line when it starts, then a counter on a real console.
+                if std::io::stderr().is_terminal() {
+                    eprint!("\rShutting down in {n} s (Ctrl+C to cancel)  ");
+                } else if !told {
+                    eprintln!("Shutting down in {n} s (Ctrl+C to cancel)");
+                }
+                (waiting, told) = (false, true);
+            }
+            shutdown::Step::Now => {
+                eprintln!("\nShutting down.");
+                return match shutdown::now() {
+                    Ok(()) => true,
+                    Err(e) => {
+                        eprintln!("darter: could not shut down: {e}");
+                        false
+                    }
+                };
+            }
+        }
+        // In small steps, so that Ctrl+C works at once.
+        for _ in 0..10 {
+            if !stop.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
 }
 
 fn make_opts(cli: &Cli, src: PathBuf, dst: PathBuf) -> Options {

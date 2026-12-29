@@ -9,6 +9,7 @@ pub fn main() -> i32 {
     // darterw --paste FOLDER  (a bare FOLDER works too)
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let mut admin_items: Option<Vec<PathBuf>> = None;
+    let mut off = false;
     let mut phone: Option<darter::phone::ShellTarget> = None;
     let dest = match args.as_slice() {
         [flag, token] if flag == "--paste-item" => match shell::clicked_item(&token.to_string_lossy()) {
@@ -37,7 +38,8 @@ pub fn main() -> i32 {
         },
         [flag, d] if flag == "--paste" => PathBuf::from(d),
         [d] if d != "--paste" => PathBuf::from(d),
-        [flag, d, admin, rest @ ..] if flag == "--paste" && admin == "--admin" && !rest.is_empty() => {
+        [flag, d, admin, rest @ ..] if flag == "--paste" && (admin == "--admin" || admin == "--admin-off") && !rest.is_empty() => {
+            off = admin == "--admin-off";
             admin_items = Some(rest.iter().map(PathBuf::from).collect());
             PathBuf::from(d)
         }
@@ -155,15 +157,19 @@ pub fn main() -> i32 {
         admin_args: if phone.is_some() || !pull.is_empty() || unsafe { IsUserAnAdmin() } != 0 {
             None
         } else {
-            admin_command(&dest, &items)
+            admin_command(&dest, &items, false).zip(admin_command(&dest, &items, true)).map(|(a, b)| [a, b])
         },
         elevate: AtomicBool::new(false),
         handed_over: AtomicBool::new(false),
         elevate_path: Mutex::new(None),
+        countdown: Mutex::new(None),
     });
 
     if let Err(code) = create_window() {
         return code;
+    }
+    if off {
+        want_off();
     }
 
     // Count the total in the background, so the bar can show a percentage.

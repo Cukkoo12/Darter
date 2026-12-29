@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### English
+
+- **Shut down when done:** tick "Shut down the PC when done" in the copy window, or use `--shutdown` on the command line. After a copy without errors a 60-second countdown starts, which can be cancelled. If something could not be copied, the PC stays on. It waits for other Darter copies that are still going on, and does not close programs by force.
+
+### Türkçe
+
+- **Bitince kapat:** kopya penceresinde "Bitince bilgisayarı kapat" kutusunu işaretleyin ya da komut satırında `--shutdown` kullanın. Hatasız biten kopyadan sonra 60 saniyelik, iptal edilebilen bir geri sayım başlıyor. Kopyalanamayan bir şey varsa bilgisayar açık kalıyor. Süren başka Darter kopyalarını bekliyor ve programları zorla kapatmıyor.
+
 ## 0.8.0
 
 ### English

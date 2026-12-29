@@ -21,12 +21,12 @@ pub(super) fn push_quoted(out: &mut Vec<u16>, arg: &OsStr) {
     out.push(quote);
 }
 
-/// "--paste DEST --admin ITEM..." for the administrator run, or None when
-/// it does not fit on a command line.
-pub(super) fn admin_command(dest: &std::path::Path, items: &[PathBuf]) -> Option<Vec<u16>> {
+/// "--paste DEST --admin ITEM..." for the administrator run (--admin-off: and turn the PC
+/// off after it), or None when it does not fit on a command line.
+pub(super) fn admin_command(dest: &std::path::Path, items: &[PathBuf], off: bool) -> Option<Vec<u16>> {
     let mut out: Vec<u16> = OsStr::new("--paste ").encode_wide().collect();
     push_quoted(&mut out, dest.as_os_str());
-    out.extend(OsStr::new(" --admin").encode_wide());
+    out.extend(OsStr::new(if off { " --admin-off" } else { " --admin" }).encode_wide());
     for it in items {
         out.push(b' ' as u16);
         push_quoted(&mut out, it.as_os_str());
@@ -42,7 +42,7 @@ pub(super) fn admin_command(dest: &std::path::Path, items: &[PathBuf]) -> Option
 /// false = it did not start, for example the user said no.
 pub(super) fn start_as_admin() -> bool {
     use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
-    let Some(params) = app().admin_args.as_ref() else {
+    let Some(params) = app().admin_args.as_ref().map(|a| &a[off_wanted() as usize]) else {
         return false;
     };
     let Ok(exe) = std::env::current_exe() else {

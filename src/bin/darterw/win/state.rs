@@ -26,14 +26,16 @@ pub(super) struct App {
     pub(super) marquee: AtomicBool,
     pub(super) exit_code: AtomicI32,
     /// Arguments to run this paste again with administrator permission
-    /// (None when already running as administrator).
-    pub(super) admin_args: Option<Vec<u16>>,
+    /// (None when already running as administrator). The second one also turns the PC off.
+    pub(super) admin_args: Option<[Vec<u16>; 2]>,
     /// The user chose to continue as administrator: start that when the copy stops.
     pub(super) elevate: AtomicBool,
     /// The administrator copy has started; this window just closes.
     pub(super) handed_over: AtomicBool,
     /// The path that needed administrator permission (for the summary if it is refused).
     pub(super) elevate_path: Mutex<Option<PathBuf>>,
+    /// Counting down to turn the PC off.
+    pub(super) countdown: Mutex<Option<shutdown::Countdown>>,
 }
 
 /// One question on the screen at a time.
@@ -55,6 +57,7 @@ pub(super) static H_LEFT: AtomicIsize = AtomicIsize::new(0);
 pub(super) static H_ITEMS: AtomicIsize = AtomicIsize::new(0);
 pub(super) static H_ERRS: AtomicIsize = AtomicIsize::new(0);
 pub(super) static H_BTN: AtomicIsize = AtomicIsize::new(0);
+pub(super) static H_OFF: AtomicIsize = AtomicIsize::new(0);
 
 pub(super) fn h(a: &AtomicIsize) -> HWND {
     a.load(Ordering::Relaxed) as HWND
@@ -62,6 +65,8 @@ pub(super) fn h(a: &AtomicIsize) -> HWND {
 
 pub(super) const WM_DONE: u32 = WM_APP + 1;
 pub(super) const TIMER_ID: usize = 1;
+pub(super) const TIMER_OFF: usize = 2;
+pub(super) const ID_OFF: usize = 3;
 pub(super) const ID_BUTTON: usize = 2; // IDCANCEL: Esc and the button do the same.
 /// Each file counts as this many bytes in the progress bar, because
 /// opening and closing a small file costs about as much as moving this much data.
